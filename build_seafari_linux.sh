@@ -99,6 +99,42 @@ fi
 CACHE_DIR="$ROOT_DIR/build_cache_$ARCH_TYPE"
 mkdir -p "$CACHE_DIR"
 
+# English: Bundle the Tor Expert Bundle so the Tor button works out of the box.
+# Windows arm64 has no official Tor Expert Bundle, so the button stays hidden
+# there instead of shipping a broken proxy.
+# Español: Empaquetar el Tor Expert Bundle para que el botón Tor funcione sin
+# instalar nada. Windows arm64 no tiene bundle oficial, así que allí el botón se
+# oculta en vez de ofrecer un proxy roto.
+TOR_VERSION="16.0.3"
+if [ "$TARGET_OS" == "windows" ]; then
+    case "$ARCH_TYPE" in
+        amd64) TOR_PLATFORM="windows-x86_64" ;;
+        *) TOR_PLATFORM="" ;;
+    esac
+else
+    case "$ARCH_TYPE" in
+        amd64) TOR_PLATFORM="linux-x86_64" ;;
+        arm64) TOR_PLATFORM="linux-aarch64" ;;
+        *) TOR_PLATFORM="" ;;
+    esac
+fi
+TOR_BUNDLE=""
+if [ -n "$TOR_PLATFORM" ]; then
+    TOR_BUNDLE="$CACHE_DIR/tor-expert-bundle-$TOR_PLATFORM-$TOR_VERSION.tar.gz"
+    if [ -s "$TOR_BUNDLE" ] && ! tar -tzf "$TOR_BUNDLE" >/dev/null 2>&1; then
+        rm -f "$TOR_BUNDLE"
+    fi
+    if [ ! -s "$TOR_BUNDLE" ]; then
+        TOR_URL="https://dist.torproject.org/torbrowser/$TOR_VERSION/tor-expert-bundle-$TOR_PLATFORM-$TOR_VERSION.tar.gz"
+        echo "Fetching Tor Expert Bundle ($TOR_PLATFORM)..."
+        wget -q "$TOR_URL" -O "$TOR_BUNDLE.tmp" && mv "$TOR_BUNDLE.tmp" "$TOR_BUNDLE" || {
+            rm -f "$TOR_BUNDLE.tmp"
+            echo "WARNING: could not download Tor; the Tor button will be hidden"
+            TOR_BUNDLE=""
+        }
+    fi
+fi
+
 check_tarball() {
     local file="$1"
     if [ -f "$file" ] && [ -s "$file" ]; then
@@ -270,6 +306,7 @@ cat <<EOF > "$DIST_DIR/policies.json"
   "policies": {
     "AppUpdateURL": "https://apt.inled.es",
     "DisableAppUpdate": true,
+    "DisableDefaultBrowserAgent": true,
     "SearchEngines": {
       "Default": "Google"
     },
@@ -403,6 +440,106 @@ try {
   log("Error in newtab setup: " + e);
 }
 
+// English: Show the "What's new" welcome page once per installed version
+// (first install or after an update). The seen version is stored in the
+// profile prefs, so restarting the browser does not reopen it.
+// Español: Mostrar la página de novedades una sola vez por versión instalada
+// (primera instalación o tras una actualización). La versión vista se guarda
+// en las prefs del perfil, así reiniciar el navegador no la vuelve a abrir.
+try {
+  var welcomePrefs = Components.classes["@mozilla.org/preferences-service;1"]
+                               .getService(Components.interfaces.nsIPrefBranch);
+  var welcomeSeen = "";
+  try { welcomeSeen = welcomePrefs.getCharPref("seafari.welcome.version"); } catch(e) {}
+  if (welcomeSeen !== SEAFARI_VERSION) {
+    var welcomeFile = Components.classes["@mozilla.org/file/directory_service;1"]
+                                .getService(Components.interfaces.nsIProperties)
+                                .get("ProfD", Components.interfaces.nsIFile);
+    welcomeFile.append("chrome");
+    welcomeFile.append("welcome.html");
+    if (welcomeFile.exists()) {
+      var welcomeURI = Components.classes["@mozilla.org/network/io-service;1"]
+                                 .getService(Components.interfaces.nsIIOService)
+                                 .newFileURI(welcomeFile).spec +
+                                 "?v=" + encodeURIComponent(SEAFARI_VERSION);
+      var welcomeOpened = false;
+      // English: Keep the timers in script scope so they cannot be collected.
+      // Español: Mantener los temporizadores en el ámbito del script para que no se recojan.
+      var welcomeSettleTimer = null;
+      var welcomeFallbackTimer = null;
+
+      // English: Open the tab only after session restore has finished. Adding it
+      // while the window is still restoring gets the tab replaced by the restored
+      // ones, which looked like the page "opened" but never showed up.
+      // Español: Abrir la pestaña solo cuando termine la restauración de sesión.
+      // Añadirla mientras la ventana aún se restaura hace que las pestañas
+      // restauradas la sustituyan, y parece que la página "se abrió" sin verse.
+      var openWelcome = function() {
+        if (welcomeOpened) return;
+        var win = null;
+        try {
+          win = Components.classes["@mozilla.org/appshell/window-mediator;1"]
+                          .getService(Components.interfaces.nsIWindowMediator)
+                          .getMostRecentWindow("navigator:browser");
+        } catch(e) {}
+        if (!win || !win.gBrowser) return;
+        try {
+          var tab = win.gBrowser.addTrustedTab(welcomeURI, {
+            triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+            inBackground: false
+          });
+          try { win.gBrowser.selectedTab = tab; } catch(e) {}
+          try { win.focus(); } catch(e) {}
+          welcomeOpened = true;
+          welcomePrefs.setCharPref("seafari.welcome.version", SEAFARI_VERSION);
+          log("Welcome page opened for " + SEAFARI_VERSION);
+        } catch(e) {
+          log("Welcome tab failed: " + e);
+        }
+        try {
+          Components.classes["@mozilla.org/observer-service;1"]
+                    .getService(Components.interfaces.nsIObserverService)
+                    .removeObserver(welcomeObserver, "sessionstore-windows-restored");
+        } catch(e) {}
+      };
+
+      var welcomeObserver = {
+        observe: function(aSubject, aTopic) {
+          if (aTopic !== "sessionstore-windows-restored") return;
+          try {
+            // English: brief settle time so the restored tab strip is painted first.
+            // Español: pequeño margen para que la barra de pestañas esté pintada.
+            var settle = Components.classes["@mozilla.org/timer;1"]
+                                   .createInstance(Components.interfaces.nsITimer);
+            settle.initWithCallback({ notify: function() { openWelcome(); } },
+                                    500, Components.interfaces.nsITimer.TYPE_ONE_SHOT);
+            welcomeSettleTimer = settle;
+          } catch(e) {
+            openWelcome();
+          }
+        }
+      };
+      var welcomeObsSvc = Components.classes["@mozilla.org/observer-service;1"]
+                                    .getService(Components.interfaces.nsIObserverService);
+      welcomeObsSvc.addObserver(welcomeObserver, "sessionstore-windows-restored", false);
+
+      // English: fallback in case the restore notification never arrives.
+      // Español: respaldo por si la notificación de restauración nunca llega.
+      try {
+        var welcomeFallback = Components.classes["@mozilla.org/timer;1"]
+                                        .createInstance(Components.interfaces.nsITimer);
+        welcomeFallback.initWithCallback({ notify: function() { openWelcome(); } },
+                                         8000, Components.interfaces.nsITimer.TYPE_ONE_SHOT);
+        welcomeFallbackTimer = welcomeFallback;
+      } catch(e) {}
+    } else {
+      log("Welcome page missing at " + welcomeFile.path);
+    }
+  }
+} catch(e) {
+  log("Welcome setup failed: " + e);
+}
+
 try {
   // English: Set default preferences to ensure search engine and suggestions work properly
   // Español: Establecer preferencias predeterminadas para asegurar que el motor de búsqueda y sugerencias funcionen bien
@@ -435,7 +572,7 @@ try {
   try {
     var amoUri = Services.io.newURI("https://addons.mozilla.org");
     var amoPrincipal = Services.scriptSecurityManager.createContentPrincipal(amoUri, {});
-    Services.perms.addFromPrincipal(amoPrincipal, "install", Ci.nsIPermissionManager.ALLOW_ACTION);
+    Services.perms.addFromPrincipal(amoPrincipal, "install", Components.interfaces.nsIPermissionManager.ALLOW_ACTION);
   } catch(e) {}
   if (Services.prefs.prefHasUserValue("seafari.useragent.mode") && Services.prefs.getStringPref("seafari.useragent.mode") === "linux") {
     // Current user mode is native Linux: do not apply macOS UA
@@ -640,11 +777,544 @@ try {
     }
   }
 
+  // ---- Window controls visibility (Windows) ------------------------------
+  // English: The new tab page stores a "hideWindowControls" flag in the
+  // extension's storage, for desktop themes that draw their own titlebar (Wac
+  // OS, macOS skins...). Mirror it into an attribute on the browser window so
+  // userChrome.css can hide Seafari's traffic lights.
+  // Español: La página de nueva pestaña guarda un ajuste "hideWindowControls"
+  // en el almacenamiento de la extensión, para temas de escritorio que dibujan
+  // su propia barra de título (Wac OS, skins de macOS...). Se refleja en un
+  // atributo de la ventana para que userChrome.css oculte los semáforos.
+  function applyWindowControlsVisibility(win, hidden) {
+    try {
+      var root = win && win.document && win.document.documentElement;
+      if (!root) return;
+      if (hidden) {
+        // English: setAttribute is idempotent, so polling stays cheap.
+        // Español: setAttribute es idempotente, así el sondeo sale barato.
+        if (!root.hasAttribute("seafari-hide-window-controls")) {
+          root.setAttribute("seafari-hide-window-controls", "true");
+          log("Window controls hidden (desktop theme titlebar)");
+        }
+      } else if (root.hasAttribute("seafari-hide-window-controls")) {
+        root.removeAttribute("seafari-hide-window-controls");
+        log("Window controls shown again");
+      }
+    } catch(e) {}
+  }
+
+  // English: Extensions run out-of-process on Windows (webextensions.remote),
+  // so the background page context is not visible from the browser chrome.
+  // Read the new tab state straight from the extension's storage.local IDB
+  // instead, which lives in the main process.
+  // Español: Las extensiones corren fuera de proceso en Windows
+  // (webextensions.remote), así que el contexto de la página de fondo no es
+  // visible desde el chrome. Se lee el estado de la nueva pestaña directamente
+  // del IndexedDB de storage.local, que sí vive en el proceso principal.
+  var seafariWindowControlsDb = null;
+
+  function readWindowControlsFlag() {
+    try {
+      var { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+      var extension = ExtensionParent.GlobalManager.getExtension("tab-overview@seafari.org");
+      if (!extension) return Promise.resolve(null);
+      var { ExtensionStorageIDB } = ChromeUtils.importESModule("resource://gre/modules/ExtensionStorageIDB.sys.mjs");
+      var open = seafariWindowControlsDb
+        ? Promise.resolve(seafariWindowControlsDb)
+        : ExtensionStorageIDB.open(ExtensionStorageIDB.getStoragePrincipal(extension), false);
+      return open.then(function(db) {
+        seafariWindowControlsDb = db;
+        return db.get("seafari_state");
+      }).then(function(items) {
+        var state = items && items.seafari_state;
+        if (!state || typeof state !== "object") return null;
+        return !!state.hideWindowControls;
+      }).catch(function(e) {
+        seafariWindowControlsDb = null;
+        log("Window controls storage read failed: " + e);
+        return null;
+      });
+    } catch(e) {
+      return Promise.resolve(null);
+    }
+  }
+
+  function readWindowControlsFromBackground(extension) {
+    try {
+      if (!extension || !extension.backgroundContext) return null;
+      var bgWin = extension.backgroundContext.contentWindow;
+      if (!bgWin) return null;
+      var bg = bgWin.wrappedJSObject || bgWin;
+      if (typeof bg.seafariHideWindowControls === "undefined") return null;
+      return !!bg.seafariHideWindowControls;
+    } catch(e) {
+      return null;
+    }
+  }
+
+  function syncWindowControlsFromExtension(win) {
+    if (win._seafariWindowControlsSync) return;
+    win._seafariWindowControlsSync = true;
+    readWindowControlsFlag().then(function(hidden) {
+      win._seafariWindowControlsSync = false;
+      if (hidden === null) {
+        // English: Fallback for builds/runs where extensions stay in-process.
+        // Español: Respaldo para builds/ejecuciones con extensiones en proceso.
+        try {
+          var { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+          hidden = readWindowControlsFromBackground(ExtensionParent.GlobalManager.getExtension("tab-overview@seafari.org"));
+        } catch(e) { hidden = null; }
+      }
+      if (hidden === null) return;
+      applyWindowControlsVisibility(win, hidden);
+    }, function() {
+      win._seafariWindowControlsSync = false;
+    });
+  }
+
+  // English: Windows identifies taskbar buttons and pins by the window's
+  // AppUserModelID. Firefox derives it from the install path under its own
+  // "Firefox" registration, which makes Windows offer to pin Firefox instead.
+  // Force Seafari's own id so the running window is offered as Seafari.
+  // Español: Windows identifica los botones y anclajes de la taskbar por el
+  // AppUserModelID de la ventana. Firefox lo deriva de la ruta de instalación
+  // bajo su registro "Firefox", por lo que Windows ofrece anclar Firefox.
+  // Forzar un id propio de Seafari para que la ventana aparezca como Seafari.
+  function applySeafariTaskbarIdentity(win) {
+    if (win._seafariTaskbarIdentity) return;
+    try {
+      if (Services.appinfo.OS !== "WINNT") return;
+      // English: Never merge private windows into the normal taskbar group.
+      // Español: No mezclar nunca las ventanas privadas con el grupo normal.
+      var { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+      if (PrivateBrowsingUtils.isWindowPrivate(win)) return;
+      var taskbar = Components.classes["@mozilla.org/windows-taskbar;1"]
+        .getService(Components.interfaces.nsIWinTaskbar);
+      taskbar.setGroupIdForWindow(win, "InledGroup.Seafari");
+      win._seafariTaskbarIdentity = true;
+    } catch(e) {
+      log("Taskbar identity could not be set: " + e);
+    }
+  }
+
+  function watchWindowControls(win) {
+    if (win._seafariWindowControlsWatched) return;
+    win._seafariWindowControlsWatched = true;
+    // English: Poll briefly; the attribute write only happens when the value
+    // actually changes, and this also retries the taskbar identity until the
+    // window has a native handle.
+    // Español: Sondear brevemente; el atributo solo se escribe cuando el valor
+    // cambia de verdad, y así también se reintenta la identidad de la taskbar
+    // hasta que la ventana tenga handle nativo.
+    try { syncWindowControlsFromExtension(win); } catch(e) {}
+    try {
+      win.setInterval(function() {
+        applySeafariTaskbarIdentity(win);
+        syncWindowControlsFromExtension(win);
+      }, 700);
+    } catch(e) {}
+  }
+
+  // English: Tor mode. The Tor Expert Bundle ships next to the browser; the
+  // button starts/stops tor and points Firefox's SOCKS proxy at it. WebRTC,
+  // DoH, QUIC and direct failover are disabled while it is on so traffic does
+  // not silently bypass the Tor circuit. This is Tor routing, not Tor Browser:
+  // fingerprinting protection is still the user's responsibility.
+  // Español: Modo Tor. El Tor Expert Bundle va junto al navegador; el botón
+  // arranca/para tor y apunta el proxy SOCKS de Firefox a él. Mientras está
+  // activo se desactivan WebRTC, DoH, QUIC y el fallback directo para que el
+  // tráfico no se escape de Tor. Es enrutado por Tor, no Tor Browser: la
+  // protección contra fingerprinting sigue dependiendo del usuario.
+  var seafariTor = {
+    proc: null,
+    timer: null,
+    starting: false,
+    connected: false,
+    percent: 0,
+    startedAt: 0,
+    autoTried: false,
+    snapshot: null
+  };
+
+  function torPaths() {
+    var dir = Services.dirsvc.get("XREExeF", Components.interfaces.nsIFile).parent;
+    var torDir = dir.clone();
+    torDir.append("tor");
+    var bin = torDir.clone();
+    bin.append(Services.appinfo.OS === "WINNT" ? "tor.exe" : "tor");
+    var launcher = torDir.clone();
+    launcher.append("start-tor.sh");
+    var geoip = torDir.clone();
+    geoip.append("geoip");
+    var geoip6 = torDir.clone();
+    geoip6.append("geoip6");
+    var data = Services.dirsvc.get("ProfD", Components.interfaces.nsIFile).clone();
+    data.append("tor-data");
+    var logFile = data.clone();
+    logFile.append("tor.log");
+    return { dir: torDir, bin: bin, launcher: launcher, geoip: geoip, geoip6: geoip6, data: data, log: logFile };
+  }
+
+  function torArgPath(path) {
+    // English: Tor accepts forward slashes on Windows and they avoid escaping
+    // issues with backslashes in the log directive.
+    // Español: Tor acepta barras normales en Windows y evitan problemas de
+    // escape con las barras invertidas en la directiva de log.
+    if (Services.appinfo.OS !== "WINNT") return path;
+    return path.split(String.fromCharCode(92)).join("/");
+  }
+
+  function torAvailable() {
+    try {
+      var p = torPaths();
+      return p.bin.exists() || (Services.appinfo.OS !== "WINNT" && p.launcher.exists());
+    } catch(e) { return false; }
+  }
+
+  function torPrefsSnapshot(p) {
+    var had = Services.prefs.prefHasUserValue(p);
+    var type = Services.prefs.getPrefType(p);
+    var value = null;
+    if (had) {
+      if (type === Components.interfaces.nsIPrefBranch.PREF_INT) value = Services.prefs.getIntPref(p);
+      else if (type === Components.interfaces.nsIPrefBranch.PREF_BOOL) value = Services.prefs.getBoolPref(p);
+      else value = Services.prefs.getStringPref(p);
+    }
+    return { had: had, type: type, value: value };
+  }
+
+  function torLoadSnapshot() {
+    try {
+      var raw = Services.prefs.getStringPref("seafari.tor.snapshot", "");
+      if (raw) return JSON.parse(raw);
+    } catch(e) {}
+    return null;
+  }
+
+  function torApplyProxy(on) {
+    var names = ["network.proxy.type", "network.proxy.socks", "network.proxy.socks_port",
+      "network.proxy.socks_version", "network.proxy.socks_remote_dns",
+      "network.proxy.failover_direct", "network.http.http3.enable",
+      "network.trr.mode", "media.peerconnection.enabled"];
+    try {
+      if (on) {
+        if (!seafariTor.snapshot) seafariTor.snapshot = torLoadSnapshot();
+        if (!seafariTor.snapshot) {
+          // English: Remember the real values in a pref so a crash with Tor on
+          // still restores the user's original proxy settings next time.
+          // Español: Guardar los valores reales en una pref para que un cierre
+          // con Tor activo restaure el proxy original en el siguiente arranque.
+          seafariTor.snapshot = {};
+          names.forEach(function(n) { seafariTor.snapshot[n] = torPrefsSnapshot(n); });
+          try { Services.prefs.setStringPref("seafari.tor.snapshot", JSON.stringify(seafariTor.snapshot)); } catch(e) {}
+        }
+        Services.prefs.setIntPref("network.proxy.type", 1);
+        Services.prefs.setStringPref("network.proxy.socks", "127.0.0.1");
+        Services.prefs.setIntPref("network.proxy.socks_port", 9250);
+        Services.prefs.setIntPref("network.proxy.socks_version", 5);
+        Services.prefs.setBoolPref("network.proxy.socks_remote_dns", true);
+        Services.prefs.setBoolPref("network.proxy.failover_direct", false);
+        Services.prefs.setBoolPref("network.http.http3.enable", false);
+        Services.prefs.setIntPref("network.trr.mode", 5);
+        Services.prefs.setBoolPref("media.peerconnection.enabled", false);
+      } else if (seafariTor.snapshot) {
+        Object.keys(seafariTor.snapshot).forEach(function(n) {
+          var s = seafariTor.snapshot[n];
+          if (!s.had) {
+            try { Services.prefs.clearUserPref(n); } catch(e) {}
+          } else if (s.type === Components.interfaces.nsIPrefBranch.PREF_INT) {
+            Services.prefs.setIntPref(n, s.value);
+          } else if (s.type === Components.interfaces.nsIPrefBranch.PREF_BOOL) {
+            Services.prefs.setBoolPref(n, s.value);
+          } else {
+            Services.prefs.setStringPref(n, s.value);
+          }
+        });
+        seafariTor.snapshot = null;
+        try { Services.prefs.clearUserPref("seafari.tor.snapshot"); } catch(e) {}
+      }
+    } catch(e) {
+      log("Tor: could not apply proxy preferences: " + e);
+    }
+  }
+
+  function torState() {
+    if (seafariTor.starting) return "connecting";
+    return seafariTor.connected ? "on" : "off";
+  }
+
+  function torRefreshButtons() {
+    var state = torState();
+    var available = torAvailable();
+    if (seafariTor.lastLoggedState !== state) {
+      seafariTor.lastLoggedState = state;
+      log("Tor: UI state " + state + " (available=" + available + ")");
+    }
+    var title = "Tor mode: off. Click to route traffic through Tor.";
+    if (!available) title = "Tor is not included in this build.";
+    else if (state === "connecting") title = "Tor: connecting… " + seafariTor.percent + "%";
+    else if (state === "on") title = "Tor mode: on (SOCKS 127.0.0.1:9250). Click to turn it off.";
+    try {
+      var wm = Components.classes["@mozilla.org/appshell/window-mediator;1"]
+        .getService(Components.interfaces.nsIWindowMediator);
+      var wins = wm.getEnumerator("navigator:browser");
+      while (wins.hasMoreElements()) {
+        var w = wins.getNext();
+        var btn = w.document.getElementById("seafari-tor-button");
+        if (btn) {
+          btn.hidden = false;
+          btn.setAttribute("seafari-tor-state", state);
+          if (state === "on") btn.setAttribute("checked", "true");
+          else btn.removeAttribute("checked");
+          btn.setAttribute("title", title);
+          btn.setAttribute("tooltiptext", title);
+        }
+        if (state === "on") w.document.documentElement.setAttribute("seafari-tor-on", "");
+        else w.document.documentElement.removeAttribute("seafari-tor-on");
+      }
+    } catch(e) {}
+  }
+
+  function torAlert(win, message) {
+    try { Services.prompt.alert(win || null, "Tor mode", message); } catch(e) {}
+  }
+
+  // English: A notification bar is the only visible feedback while Tor
+  // bootstraps, since the toolbar button is icon-only.
+  // Español: La barra de notificaciones es la única señal visible mientras Tor
+  // arranca, porque el botón de la barra es solo un icono.
+  function torNotifyAll(label, priorityName) {
+    try {
+      var wm = Components.classes["@mozilla.org/appshell/window-mediator;1"]
+        .getService(Components.interfaces.nsIWindowMediator);
+      var wins = wm.getEnumerator("navigator:browser");
+      while (wins.hasMoreElements()) {
+        var w = wins.getNext();
+        var box = w.gNotificationBox;
+        if (!box) continue;
+        var existing = null;
+        try { existing = box.getNotificationWithValue("seafari-tor"); } catch(e) {}
+        if (!label) {
+          if (existing) { try { box.removeNotification(existing); } catch(e) {} }
+          continue;
+        }
+        if (existing) {
+          existing.label = label;
+        } else {
+          var priority = box[priorityName] || box.PRIORITY_INFO_LOW;
+          var pending = box.appendNotification("seafari-tor", { label: label, priority: priority }, []);
+          if (pending && pending.catch) pending.catch(function() {});
+        }
+      }
+    } catch(e) {}
+  }
+
+  function torClearTimer() {
+    if (seafariTor.timer) {
+      try { seafariTor.timer.cancel(); } catch(e) {}
+      seafariTor.timer = null;
+    }
+  }
+
+  function torConnected() {
+    torClearTimer();
+    seafariTor.starting = false;
+    seafariTor.connected = true;
+    seafariTor.percent = 100;
+    torApplyProxy(true);
+    try { Services.prefs.setBoolPref("seafari.tor.enabled", true); } catch(e) {}
+    log("Tor: connected");
+    torRefreshButtons();
+    torNotifyAll("Tor: connected. Traffic is now routed through the Tor network.", "PRIORITY_INFO_LOW");
+  }
+
+  function torFailed(win, reason, quiet) {
+    torClearTimer();
+    try { if (seafariTor.proc) seafariTor.proc.kill(); } catch(e) {}
+    seafariTor.proc = null;
+    seafariTor.starting = false;
+    seafariTor.connected = false;
+    torApplyProxy(false);
+    try { Services.prefs.setBoolPref("seafari.tor.enabled", false); } catch(e) {}
+    log("Tor: failed: " + reason);
+    torRefreshButtons();
+    torNotifyAll("Tor: " + reason, "PRIORITY_CRITICAL_MEDIUM");
+    if (!quiet) torAlert(win, "Seafari could not connect to the Tor network.\n\n" + reason);
+  }
+
+  function torStart(win, quiet) {
+    if (seafariTor.starting || seafariTor.connected) return;
+    if (!torAvailable()) {
+      if (!quiet) torAlert(win, "This build does not include the Tor daemon.");
+      return;
+    }
+    var p = torPaths();
+    seafariTor.starting = true;
+    seafariTor.percent = 0;
+    seafariTor.lastNotified = -1;
+    seafariTor.startedAt = Date.now();
+    // English: Create the data directory synchronously: Tor reads it as soon
+    // as the process starts, and an asynchronous create can lose the race.
+    // Español: Crear el directorio de datos de forma síncrona: Tor lo lee nada
+    // más arrancar y una creación asíncrona puede llegar tarde.
+    try {
+      if (!p.data.exists()) p.data.create(Components.interfaces.nsIFile.DIRECTORY_TYPE, 448);
+    } catch(e) {
+      log("Tor: could not create data directory: " + e);
+    }
+    try { if (p.log.exists()) p.log.remove(false); } catch(e) {}
+    // English: Do not touch the proxy until Tor is bootstrapped; otherwise every
+    // request hits a closed SOCKS port while the circuit is being built.
+    // Español: No tocar el proxy hasta que Tor esté listo; si no, cada petición
+    // va a un puerto SOCKS cerrado mientras se construye el circuito.
+    try { Services.prefs.setBoolPref("seafari.tor.enabled", true); } catch(e) {}
+    torRefreshButtons();
+    torNotifyAll("Tor: connecting…", "PRIORITY_INFO_LOW");
+
+    var args = [
+      "--SocksPort", "127.0.0.1:9250",
+      "--DataDirectory", torArgPath(p.data.path),
+      "--GeoIPFile", torArgPath(p.geoip.path),
+      "--GeoIPv6File", torArgPath(p.geoip6.path),
+      "--Log", "notice file " + torArgPath(p.log.path),
+      "--AvoidDiskWrites", "1"
+    ];
+    try {
+      var proc = Components.classes["@mozilla.org/process/util;1"]
+        .createInstance(Components.interfaces.nsIProcess);
+      var executable = (Services.appinfo.OS !== "WINNT" && p.launcher.exists()) ? p.launcher : p.bin;
+      proc.init(executable);
+      if (Services.appinfo.OS === "WINNT" && "startHidden" in proc) proc.startHidden = true;
+      log("Tor: starting " + executable.path + " (data " + p.data.path + ")");
+      proc.run(false, args, args.length);
+      seafariTor.proc = proc;
+      log("Tor: pid " + (proc.pid || "?"));
+    } catch(e) {
+      torFailed(win, "Could not start the Tor daemon: " + e, quiet);
+      return;
+    }
+
+    seafariTor.timer = Components.classes["@mozilla.org/timer;1"]
+      .createInstance(Components.interfaces.nsITimer);
+    seafariTor.timer.initWithCallback({ notify: function() { torPoll(win, quiet); } },
+      600, Components.interfaces.nsITimer.TYPE_REPEATING_SLACK);
+  }
+
+  // English: IOUtils is not available in the autoconfig sandbox, so read the
+  // Tor log through the classic nsIFile streams.
+  // Español: IOUtils no existe en el sandbox de autoconfig, así que se lee el
+  // log de Tor con los streams clásicos de nsIFile.
+  function torReadLog(pathStr) {
+    try {
+      var file = Components.classes["@mozilla.org/file/local;1"]
+        .createInstance(Components.interfaces.nsIFile);
+      file.initWithPath(pathStr);
+      if (!file.exists()) return null;
+      var fis = Components.classes["@mozilla.org/network/file-input-stream;1"]
+        .createInstance(Components.interfaces.nsIFileInputStream);
+      fis.init(file, -1, 0, 0);
+      var sis = Components.classes["@mozilla.org/scriptableinputstream;1"]
+        .createInstance(Components.interfaces.nsIScriptableInputStream);
+      sis.init(fis);
+      var data = sis.read(sis.available());
+      sis.close();
+      return data;
+    } catch(e) {
+      return null;
+    }
+  }
+
+  function torPoll(win, quiet) {
+    if (!seafariTor.starting) { torClearTimer(); return; }
+    var p = torPaths();
+    var text = torReadLog(p.log.path);
+    if (text === null) {
+      if (Date.now() - seafariTor.startedAt > 180000) {
+        torFailed(win, "Tor did not produce a log; the daemon may not have started.", quiet);
+      }
+      return;
+    }
+    var found = text.match(/Bootstrapped (\d+)%/g);
+    if (found && found.length) {
+      var last = found[found.length - 1].match(/(\d+)/);
+      if (last) seafariTor.percent = parseInt(last[1], 10);
+      if (seafariTor.percent !== seafariTor.lastNotified) {
+        seafariTor.lastNotified = seafariTor.percent;
+        torNotifyAll("Tor: connecting… " + seafariTor.percent + "%", "PRIORITY_INFO_LOW");
+      }
+    }
+    if (/Bootstrapped 100%/.test(text)) { torConnected(); return; }
+    if (/Address already in use|Could not bind/.test(text)) {
+      // English: A previous Seafari left tor running; reuse that proxy.
+      // Español: Un Seafari anterior dejó tor en marcha; reutilizar el proxy.
+      torConnected();
+      return;
+    }
+    if (Date.now() - seafariTor.startedAt > 180000) {
+      torFailed(win, "Timed out while bootstrapping Tor.", quiet);
+      return;
+    }
+    torRefreshButtons();
+  }
+
+  function torStop() {
+    torClearTimer();
+    try { if (seafariTor.proc) seafariTor.proc.kill(); } catch(e) {}
+    seafariTor.proc = null;
+    seafariTor.starting = false;
+    seafariTor.connected = false;
+    torApplyProxy(false);
+    try { Services.prefs.setBoolPref("seafari.tor.enabled", false); } catch(e) {}
+    log("Tor: disconnected");
+    torNotifyAll("", "PRIORITY_INFO_LOW");
+    torRefreshButtons();
+  }
+
+  function torToggle(win) {
+    if (seafariTor.starting) { torStop(); return; }
+    if (seafariTor.connected) { torStop(); return; }
+    if (!torAvailable()) {
+      torAlert(win, "This build does not include the Tor daemon.");
+      return;
+    }
+    var warned = false;
+    try { warned = Services.prefs.getBoolPref("seafari.tor.warned", false); } catch(e) {}
+    if (!warned) {
+      var flags = Services.prompt.BUTTON_POS_0 * Services.prompt.BUTTON_TITLE_IS_STRING +
+        Services.prompt.BUTTON_POS_1 * Services.prompt.BUTTON_TITLE_CANCEL +
+        Services.prompt.BUTTON_POS_1_DEFAULT;
+      var choice = Services.prompt.confirmEx(win, "Enable Tor mode",
+        "Seafari will route all traffic through the Tor network.\n\n" +
+        "This is Tor routing, not Tor Browser: WebRTC, DoH and QUIC are disabled while it is on, " +
+        "but your logins, window size and browsing habits can still identify you.\n\n" +
+        "Tor may be blocked on some networks. Continue?",
+        flags, "Enable Tor", null, null, null, {});
+      if (choice !== 0) return;
+      try { Services.prefs.setBoolPref("seafari.tor.warned", true); } catch(e) {}
+    }
+    torStart(win, false);
+  }
+
+  try {
+    Services.obs.addObserver({
+      observe: function() {
+        try { if (seafariTor.proc) seafariTor.proc.kill(); } catch(e) {}
+        // English: Never leave the proxy pointing at a dead tor on next launch.
+        // Español: No dejar el proxy apuntando a un tor muerto en el próximo arranque.
+        torApplyProxy(false);
+      }
+    }, "quit-application", false);
+  } catch(e) {}
+
   function setupUI(window) {
     log("setupUI called for window: " + (window.location ? window.location.href : "no-location"));
     var document = window.document;
     var navBar = document.getElementById("nav-bar-customization-target");
     if (!navBar) return;
+
+    applySeafariTaskbarIdentity(window);
+    watchWindowControls(window);
 
     function relocateUblockBtn(node) {
       if (!node) return;
@@ -890,8 +1560,8 @@ try {
     }
 
     // Programmatically create the seafari-ua-switch-button if it doesn't exist
-    var appleSvg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 170 170' width='16' height='16' fill='currentColor'%3E%3Cpath d='M150.37 130.25c-2.45 5.66-5.35 10.87-8.71 15.66-4.58 6.53-8.33 11.05-11.22 13.56-4.48 4.12-9.28 6.23-14.42 6.35-3.69 0-8.14-1.05-13.32-3.18-5.19-2.12-9.97-3.17-14.34-3.17-4.58 0-9.49 1.05-14.75 3.17-5.26 2.13-9.5 3.24-12.74 3.35-4.35.13-9.16-1.9-14.42-6.08-3.7-3.04-7.58-7.7-11.64-13.98-5.44-8.49-9.75-17.96-12.93-28.41-3.18-10.45-4.77-20.57-4.77-30.37 0-14.15 3.37-25.79 10.12-34.93 6.74-9.14 15.45-13.78 26.13-13.91 4.79 0 10.33 1.25 16.63 3.75 6.3 2.5 10.17 3.81 11.61 3.93 2.07-.33 6.35-1.8 12.83-4.41 6.48-2.61 12.19-3.86 17.13-3.75 12.85.65 22.86 5.54 30.04 14.67-11.53 7.08-17.18 16.89-16.96 29.43.22 9.79 3.97 17.84 11.25 24.15 4.58 3.92 9.8 6.75 15.66 8.5-2.29 6.86-5.06 13.93-8.32 21.21zm-28.61-105.15c0 7.3-2.67 14.16-8.01 20.58-6.19 7.29-13.8 11.42-22.83 12.39-.22-.98-.33-1.96-.33-2.94 0-7.08 2.89-14.26 8.67-21.54 2.83-3.59 6.47-6.53 10.93-8.81 4.46-2.29 8.32-3.59 11.57-3.92.11 1.42.11 2.84 0 4.24z'/%3E%3C/svg%3E";
-    var tuxSvg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' width='16' height='16' fill='currentColor'%3E%3Cpath d='M12 2C9.79 2 8 3.79 8 6v1.2C6.83 7.85 6 9.3 6 11c0 .88.23 1.7.63 2.42L5.2 16.5c-.13.3-.2.63-.2 1 0 1.93 1.57 3.5 3.5 3.5.7 0 1.36-.21 1.91-.56.51.35 1.13.56 1.8.56s1.29-.21 1.8-.56c.55.35 1.21.56 1.91.56 1.93 0 3.5-1.57 3.5-3.5 0-.37-.07-.7-.2-1l-1.43-3.08c.4-.72.63-1.54.63-2.42 0-1.7-.83-3.15-2-3.8V6c0-2.21-1.79-4-4-4zm0 2c1.1 0 2 .9 2 2v1h-4V6c0-1.1.9-2 2-2zm-2 5a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm-3.5 3.5h3c.83 0 1.5.67 1.5 1.5v1h-6v-1c0-.83.67-1.5 1.5-1.5z'/%3E%3C/svg%3E";
+    var appleSvg = "";
+    var tuxSvg = "";
     var uaBtn = document.getElementById("seafari-ua-switch-button");
     if (!uaBtn) {
       if (typeof document.createXULElement === "function") {
@@ -903,8 +1573,45 @@ try {
       uaBtn.setAttribute("class", "toolbarbutton-1 chromeclass-toolbar-additional");
       uaBtn.setAttribute("title", "Plataforma");
       uaBtn.setAttribute("label", "macOS");
-      uaBtn.setAttribute("image", appleSvg);
+      if (appleSvg) uaBtn.setAttribute("image", appleSvg);
       navBar.appendChild(uaBtn);
+    }
+
+    // Tor mode button: starts/stops the bundled Tor daemon and the SOCKS proxy
+    var onionSvg = "";
+    var torBtn = document.getElementById("seafari-tor-button");
+    if (!torBtn) {
+      if (typeof document.createXULElement === "function") {
+        torBtn = document.createXULElement("toolbarbutton");
+      } else {
+        torBtn = document.createElementNS("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul", "toolbarbutton");
+      }
+      torBtn.setAttribute("id", "seafari-tor-button");
+      torBtn.setAttribute("class", "toolbarbutton-1 chromeclass-toolbar-additional");
+      if (onionSvg) torBtn.setAttribute("image", onionSvg);
+      torBtn.setAttribute("title", "Tor mode: off");
+      torBtn.setAttribute("tooltiptext", "Tor mode: off");
+      navBar.appendChild(torBtn);
+    }
+    if (!torBtn._listenerAdded) {
+      torBtn.addEventListener("click", function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        torToggle(window);
+      }, true);
+      torBtn._listenerAdded = true;
+    }
+    if (!seafariTor.autoTried) {
+      seafariTor.autoTried = true;
+      try {
+        if (Services.prefs.getBoolPref("seafari.tor.enabled", false)) torStart(window, true);
+      } catch(e) {}
+    }
+    torRefreshButtons();
+    if (!seafariTor.loggedAvailability) {
+      seafariTor.loggedAvailability = true;
+      var torReady = torAvailable();
+      log("Tor: available=" + torReady + (torReady ? " bin=" + torPaths().bin.path : " (no tor bundle found)"));
     }
 
     // --- KDE Global Menu / DBus AppMenu integration ---
@@ -1056,6 +1763,7 @@ try {
                          "sidebar-button", "developer-button",
                          "fxa-toolbar-button", "fxa-toolbar-menu-button", "fxa-avatar-image",
                          "unified-extensions-button", "seafari-ua-switch-button",
+                         "seafari-tor-button",
                          "customizableui-special-spring1", "customizableui-special-spring2",
                          "vertical-spacer"];
 
@@ -1089,8 +1797,10 @@ try {
 
     // Extensions pill: seafari-ua-switch-button, then unified-extensions, then any unknown dynamic buttons
     var uaBtnNode = findNode("seafari-ua-switch-button");
+    var torBtnNode = findNode("seafari-tor-button");
     var unifiedExtNode = findNode("unified-extensions-button");
     if (uaBtnNode) extensionNodes.push(uaBtnNode);
+    if (torBtnNode) extensionNodes.push(torBtnNode);
     if (unifiedExtNode) extensionNodes.push(unifiedExtNode);
 
     Array.from(navBar.children).forEach(function(node) {
@@ -1346,13 +2056,13 @@ try {
       if (!btn) return;
       if (mode === "linux") {
         btn.setAttribute("seafari-ua-mode", "linux");
-        btn.setAttribute("image", tuxSvg);
+        if (tuxSvg) btn.setAttribute("image", tuxSvg);
         btn.setAttribute("title", "Plataforma actual: Linux Nativo (Clic para cambiar a macOS Safari)");
         btn.setAttribute("tooltiptext", "Plataforma actual: Linux Nativo (Clic para cambiar a macOS Safari)");
         btn.setAttribute("label", "Linux");
       } else {
         btn.setAttribute("seafari-ua-mode", "macos");
-        btn.setAttribute("image", appleSvg);
+        if (appleSvg) btn.setAttribute("image", appleSvg);
         btn.setAttribute("title", "Plataforma actual: macOS Safari (Clic para cambiar a Linux Nativo)");
         btn.setAttribute("tooltiptext", "Plataforma actual: macOS Safari (Clic para cambiar a Linux Nativo)");
         btn.setAttribute("label", "macOS");
@@ -1873,20 +2583,105 @@ try {
         var upBtn = xul("button");
         upBtn.setAttribute("label", "Check for updates");
         upBtn.style.cssText = "min-width:180px;";
+        root.appendChild(upBtn);
+
+        // English: Download progress, fed by the shared updater state so it keeps
+        // moving even if this popup is closed and reopened. Firefox dropped the
+        // XUL progressmeter element, so this is a plain HTML <progress>, the same
+        // control the add-on doorhanger uses.
+        // Español: Progreso de la descarga, alimentado por el estado compartido
+        // del updater para que siga avanzando aunque se cierre y se vuelva a
+        // abrir este popup. Firefox eliminó el elemento XUL progressmeter, así
+        // que esto es un <progress> HTML normal, el mismo que usa el aviso de addons.
+        var upProgress = doc.createElementNS("http://www.w3.org/1999/xhtml", "progress");
+        upProgress.setAttribute("max", "100");
+        upProgress.setAttribute("value", "0");
+        upProgress.style.cssText = "width:100%;height:6px;margin-top:10px;display:none;accent-color:#0a84ff;";
+        root.appendChild(upProgress);
+
+        var upReason = xul("label");
+        upReason.setAttribute("value", "");
+        upReason.style.cssText = "font-size:11px;opacity:0.7;max-width:290px;margin-top:6px;display:none;";
+        root.appendChild(upReason);
+
+        // English: Lets the user read or copy the updater log from About, which
+        // is what we need to diagnose a failed check or download on Windows.
+        // Español: Permite leer o copiar el log del updater desde Acerca de, que
+        // es lo necesario para diagnosticar un chequeo o descarga fallidos.
+        var upLogLinks = xul("hbox");
+        upLogLinks.setAttribute("align", "center");
+        upLogLinks.style.cssText = "gap:10px;margin-top:6px;";
+        var upOpenLog = xul("label");
+        upOpenLog.className = "text-link";
+        upOpenLog.setAttribute("value", "Open update log");
+        upOpenLog.style.cssText = "color:#0a84ff;cursor:pointer;font-size:11px;";
+        upOpenLog.addEventListener("click", function() { openSeafariUpdateLog(win); }, true);
+        upLogLinks.appendChild(upOpenLog);
+        var upCopyLog = xul("label");
+        upCopyLog.className = "text-link";
+        upCopyLog.setAttribute("value", "Copy log");
+        upCopyLog.style.cssText = "color:#0a84ff;cursor:pointer;font-size:11px;";
+        upCopyLog.addEventListener("click", function() {
+          copySeafariUpdateLog(win);
+          upCopyLog.setAttribute("value", "Copied");
+        }, true);
+        upLogLinks.appendChild(upCopyLog);
+        root.appendChild(upLogLinks);
+
+        // English: Paint the button, the bar and the byte counter from the
+        // shared download state. phase=idle only hides the bar.
+        // Español: Pinta el botón, la barra y el contador de bytes desde el estado
+        // compartido de la descarga. phase=idle solo esconde la barra.
+        var renderUpdater = function(state) {
+          try {
+            if (state.phase === "downloading") {
+              upBtn.disabled = true;
+              upBtn.setAttribute("label", "Downloading update..." +
+                (state.percent >= 0 ? " " + state.percent + "%" : ""));
+              upProgress.style.display = "block";
+              if (state.percent >= 0) upProgress.setAttribute("value", String(state.percent));
+              else upProgress.removeAttribute("value");
+              upReason.setAttribute("value", state.total > 0
+                ? seafariFormatSize(state.received) + " of " + seafariFormatSize(state.total)
+                : seafariFormatSize(state.received) + " downloaded");
+              upReason.style.display = "";
+              return;
+            }
+            if (state.phase === "ready") {
+              upBtn.disabled = true;
+              upBtn.setAttribute("label", "Opening installer...");
+              upProgress.style.display = "block";
+              upProgress.setAttribute("value", "100");
+              upReason.setAttribute("value", "Download complete");
+              upReason.style.display = "";
+              return;
+            }
+            if (state.phase === "error") {
+              upBtn.disabled = false;
+              upBtn.setAttribute("label", "Download failed - retry");
+              upProgress.style.display = "none";
+              upReason.setAttribute("value", state.error || "Download failed");
+              upReason.style.display = "";
+              return;
+            }
+            upProgress.style.display = "none";
+          } catch(e) { log("renderUpdater error: " + e); }
+        };
+        seafariUpdateAddListener(renderUpdater);
+
         upBtn.addEventListener("click", function() {
+          // English: A download in flight survives closing this popup, so the
+          // button must not start a second one.
+          // Español: Una descarga en curso sobrevive al cierre de este popup, así
+          // que el botón no debe lanzar una segunda.
+          if (seafariUpdateState.phase === "downloading") return;
           if (upBtn._seafariOpenOnly) {
             openUpdatePage(win, upBtn._seafariUpdateUrl);
             return;
           }
           if (upBtn._seafariUpdateUrl) {
-            upBtn.disabled = true;
-            upBtn.setAttribute("label", "Downloading update...");
-            downloadSeafariUpdate(win, upBtn._seafariUpdateUrl, upBtn._seafariUpdateVersion).then(function() {
-              upBtn.setAttribute("label", "Opening installer...");
-            }).catch(function(err) {
-              log("About update download error: " + err);
-              upBtn.disabled = false;
-              upBtn.setAttribute("label", "Download failed - retry");
+            downloadSeafariUpdate(win, upBtn._seafariUpdateUrl, upBtn._seafariUpdateVersion).catch(function(err) {
+              updateLog("About download failed: " + err);
             });
             return;
           }
@@ -1896,6 +2691,8 @@ try {
             if (!info) {
               upBtn.disabled = false;
               upBtn.setAttribute("label", "Could not check for updates");
+              upReason.setAttribute("value", "No response from GitHub");
+              upReason.style.display = "";
               return;
             }
             if (!isNewerVersion(info.version, SEAFARI_VERSION)) {
@@ -1915,7 +2712,6 @@ try {
             upBtn.setAttribute("label", "Update to " + info.version);
           });
         }, true);
-        root.appendChild(upBtn);
       }
 
       var close = xul("label");
@@ -1930,6 +2726,11 @@ try {
       panel.appendChild(root);
       doc.documentElement.appendChild(panel);
       panel.addEventListener("popuphidden", function() {
+        // English: Stop painting the removed popup; the download itself is not
+        // tied to it and keeps running.
+        // Español: Dejar de pintar el popup ya eliminado; la descarga en sí no
+        // depende de él y sigue en marcha.
+        try { if (typeof renderUpdater === "function") seafariUpdateRemoveListener(renderUpdater); } catch(e) {}
         try { panel.remove(); } catch(e) {}
       });
 
@@ -1971,6 +2772,147 @@ try {
   var updateCheckScheduled = false;
   var updateNoticeShown = false;
 
+  // English: Shared download state. The transfer runs on the channel, not on the
+  // About popup, so closing the popup does not cancel it: the UI only subscribes
+  // to this state and re-renders when the popup is opened again.
+  // Español: Estado compartido de la descarga. La transferencia corre en el
+  // canal, no en el popup de Acerca de, así que cerrarlo no la cancela: la
+  // interfaz solo se suscribe a este estado y se repinta al reabrir el popup.
+  var seafariUpdateState = { phase: "idle", version: "", received: 0, total: 0, error: "" };
+  var seafariUpdateListeners = [];
+  var seafariDownloadPromise = null;
+
+  function seafariUpdateSnapshot() {
+    var s = {
+      phase: seafariUpdateState.phase,
+      version: seafariUpdateState.version,
+      received: seafariUpdateState.received,
+      total: seafariUpdateState.total,
+      error: seafariUpdateState.error
+    };
+    s.percent = s.total > 0 ? Math.max(0, Math.min(100, Math.floor(s.received * 100 / s.total))) : -1;
+    return s;
+  }
+
+  function seafariUpdateEmit() {
+    var snapshot = seafariUpdateSnapshot();
+    var list = seafariUpdateListeners.slice();
+    for (var i = 0; i < list.length; i++) {
+      try { list[i](snapshot); } catch(e) { log("update listener error: " + e); }
+    }
+  }
+
+  function seafariUpdateSet(patch) {
+    for (var key in patch) {
+      if (Object.prototype.hasOwnProperty.call(patch, key)) seafariUpdateState[key] = patch[key];
+    }
+    seafariUpdateEmit();
+  }
+
+  function seafariUpdateAddListener(fn) {
+    seafariUpdateListeners.push(fn);
+    try { fn(seafariUpdateSnapshot()); } catch(e) { log("update listener error: " + e); }
+    return fn;
+  }
+
+  function seafariUpdateRemoveListener(fn) {
+    var index = seafariUpdateListeners.indexOf(fn);
+    if (index >= 0) seafariUpdateListeners.splice(index, 1);
+  }
+
+  function seafariFormatSize(bytes) {
+    if (!bytes || bytes < 0) return "0 MB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  // English: Updater diagnostics go to a plain text file so a failed check or
+  // download can be inspected without the browser console. About has links to
+  // open and copy it.
+  // Español: El diagnóstico del updater va a un fichero de texto para poder
+  // revisar un chequeo o una descarga fallida sin la consola del navegador.
+  // Acerca de tiene enlaces para abrirlo y copiarlo.
+  function seafariUpdateLogFile() {
+    try {
+      var dir = Services.dirsvc.get("LocalAppData", Components.interfaces.nsIFile);
+      dir.append("Seafari");
+      if (!dir.exists()) dir.create(Components.interfaces.nsIFile.DIRECTORY_TYPE, 0o755);
+      dir.append("seafari-update.log");
+      return dir;
+    } catch(e) {
+      try {
+        var tmp = Services.dirsvc.get("TmpD", Components.interfaces.nsIFile);
+        tmp.append("seafari-update.log");
+        return tmp;
+      } catch(e2) { return null; }
+    }
+  }
+
+  function updateLog(msg) {
+    try { log("UPD " + msg); } catch(e) {}
+    try {
+      var file = seafariUpdateLogFile();
+      if (!file) return;
+      // English: Keep the log small; start over once it passes 256 KB.
+      if (file.exists() && file.fileSize > 256 * 1024) file.remove(false);
+      var stream = Components.classes["@mozilla.org/network/file-output-stream;1"]
+                             .createInstance(Components.interfaces.nsIFileOutputStream);
+      // WRONLY | CREATE_FILE | APPEND
+      stream.init(file, 0x02 | 0x08 | 0x10, 0o644, 0);
+      var line = new Date().toISOString() + "  " + msg + "\n";
+      stream.write(line, line.length);
+      stream.close();
+    } catch(e) {
+      try { log("updateLog write error: " + e); } catch(e2) {}
+    }
+  }
+
+  function openSeafariUpdateLog(win) {
+    try {
+      var file = seafariUpdateLogFile();
+      if (!file || !file.exists()) return;
+      var proc = Components.classes["@mozilla.org/process/util;1"]
+                           .createInstance(Components.interfaces.nsIProcess);
+      // English: The log has no handler of its own, so open it in Notepad on
+      // Windows; elsewhere xdg-open is enough.
+      // Español: El log no tiene aplicación asociada, así que en Windows se abre
+      // con Notepad; en el resto xdg-open es suficiente.
+      var args = [file.path];
+      if (Services.appinfo.OS === "WINNT") {
+        var notepad = Services.dirsvc.get("SysD", Components.interfaces.nsIFile);
+        notepad.append("notepad.exe");
+        proc.init(notepad);
+      } else {
+        var opener = Components.classes["@mozilla.org/file/local;1"]
+                               .createInstance(Components.interfaces.nsIFile);
+        opener.initWithPath("/usr/bin/xdg-open");
+        proc.init(opener);
+      }
+      proc.run(false, args, args.length);
+    } catch(e) { log("openSeafariUpdateLog error: " + e); }
+  }
+
+  function copySeafariUpdateLog(win) {
+    try {
+      var file = seafariUpdateLogFile();
+      if (!file || !file.exists()) return;
+      var fstream = Components.classes["@mozilla.org/network/file-input-stream;1"]
+                              .createInstance(Components.interfaces.nsIFileInputStream);
+      fstream.init(file, -1, 0, 0);
+      var text = NetUtilText(fstream);
+      try { fstream.close(); } catch(e) {}
+      Components.classes["@mozilla.org/widget/clipboardhelper;1"]
+                .getService(Components.interfaces.nsIClipboardHelper)
+                .copyString(text);
+    } catch(e) { log("copySeafariUpdateLog error: " + e); }
+  }
+
+  function NetUtilText(stream) {
+    try {
+      return ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs").NetUtil
+                       .readInputStreamToString(stream, stream.available(), { charset: "UTF-8" });
+    } catch(e) { return ""; }
+  }
+
   function versionParts(v) {
     return String(v || "").replace(/^v/i, "").split(/[.+-]/).map(function(p) {
       return parseInt(p, 10) || 0;
@@ -2001,42 +2943,101 @@ try {
     } catch(e) { log("scheduleUpdateCheck error: " + e); }
   }
 
-  // English: One GitHub lookup shared by the startup notice and About.
-  // Español: Una sola consulta a GitHub compartida por el aviso y Acerca de.
-  function fetchUpdateInfo(win, callback) {
+  // English: GitHub lookup for both the startup notice and About. It runs on the
+  // privileged network stack (NetUtil + system principal) instead of the window's
+  // XHR/fetch: on Windows those came back empty or blocked by the chrome page's
+  // CSP, which is why the check and the download failed there.
+  // Español: Consulta a GitHub para el aviso del arranque y Acerca de. Usa la
+  // pila de red privilegiada (NetUtil + principal de sistema) en vez del XHR/fetch
+  // de la ventana: en Windows volvían vacíos o bloqueados por la CSP de chrome,
+  // que es por lo que fallaban el chequeo y la descarga.
+  function seafariNetUtil() {
+    return ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs").NetUtil;
+  }
+
+  function fetchUpdateInfoFromReleasePage(callback) {
+    // English: Fallback: /releases/latest redirects to /releases/tag/vX.Y.Z.
+    // The installer name is deterministic, so no API response is needed.
+    // Español: Reserva: /releases/latest redirige a /releases/tag/vX.Y.Z.
+    // El nombre del instalador es fijo, así que no hace falta la API.
     try {
-      var xhr = new win.XMLHttpRequest();
-      xhr.open("GET", UPDATE_API, true);
-      xhr.setRequestHeader("Accept", "application/vnd.github+json");
-      xhr.timeout = 15000;
-      xhr.onload = function() {
+      var NetUtil = seafariNetUtil();
+      var channel = NetUtil.newChannel({
+        uri: Services.io.newURI("https://github.com/InledGroup/seafari/releases/latest"),
+        loadUsingSystemPrincipal: true
+      });
+      var seenUrl = "";
+      channel.asyncOpen({
+        onStartRequest: function(req) {
+          try { seenUrl = req.QueryInterface(Components.interfaces.nsIHttpChannel).URI.spec; } catch(e) {}
+          try { req.cancel(Components.results.NS_BINDING_ABORTED); } catch(e) {}
+        },
+        onDataAvailable: function() {},
+        onStopRequest: function() {
+          try {
+            var m = seenUrl.match(/\/releases\/tag\/v?([0-9][^\/?#]*)/);
+            if (!m) { updateLog("Fallback: no tag in " + seenUrl); callback(null); return; }
+            var version = decodeURIComponent(m[1]);
+            updateLog("Fallback found " + version + " via " + seenUrl);
+            callback({
+              version: version,
+              assetUrl: "https://github.com/InledGroup/seafari/releases/download/v" + version +
+                        "/Seafari-" + version + "-windows-x64-setup.exe"
+            });
+          } catch(e) { log("Update fallback error: " + e); callback(null); }
+        }
+      }, null);
+    } catch(e) {
+      log("Update fallback setup error: " + e);
+      callback(null);
+    }
+  }
+
+  function fetchUpdateInfo(win, callback) {
+    var finished = false;
+    function done(info) {
+      if (finished) return;
+      finished = true;
+      try { callback(info); } catch(e) { log("fetchUpdateInfo callback error: " + e); }
+    }
+    function fallback() { fetchUpdateInfoFromReleasePage(done); }
+    updateLog("Check started (current " + SEAFARI_VERSION + ")");
+    try {
+      var NetUtil = seafariNetUtil();
+      NetUtil.asyncFetch({
+        uri: Services.io.newURI(UPDATE_API),
+        loadUsingSystemPrincipal: true
+      }, function(stream, status) {
         try {
-          if (xhr.status !== 200) {
-            log("Update check HTTP " + xhr.status);
-            callback(null);
+          if (!Components.isSuccessCode(status)) {
+            updateLog("API fetch failed: 0x" + status.toString(16));
+            fallback();
             return;
           }
-          var release = JSON.parse(xhr.responseText);
+          var text = NetUtil.readInputStreamToString(stream, stream.available(), { charset: "UTF-8" });
+          var release = JSON.parse(text);
           var latest = String(release.tag_name || release.name || "").replace(/^v/i, "");
-          if (!latest) { callback(null); return; }
+          if (!latest) { updateLog("API response had no tag"); fallback(); return; }
           var assetUrl = "";
           var assets = release.assets || [];
           for (var i = 0; i < assets.length; i++) {
             var n = assets[i].name || "";
             if (/windows.*setup\.exe$/i.test(n)) { assetUrl = assets[i].browser_download_url; break; }
           }
-          if (!assetUrl) assetUrl = release.html_url || "https://github.com/InledGroup/seafari/releases/latest";
-          callback({ version: latest, assetUrl: assetUrl });
+          if (!assetUrl) {
+            assetUrl = "https://github.com/InledGroup/seafari/releases/download/v" + latest +
+                       "/Seafari-" + latest + "-windows-x64-setup.exe";
+          }
+          updateLog("API ok: latest=" + latest + " asset=" + assetUrl);
+          done({ version: latest, assetUrl: assetUrl });
         } catch(e) {
-          log("fetchUpdateInfo parse error: " + e);
-          callback(null);
+          updateLog("API parse error: " + e);
+          fallback();
         }
-      };
-      xhr.onerror = function() { log("Update check network error"); callback(null); };
-      xhr.send();
+      });
     } catch(e) {
       log("fetchUpdateInfo error: " + e);
-      callback(null);
+      fallback();
     }
   }
 
@@ -2047,10 +3048,10 @@ try {
         try {
           if (!info) return;
           if (!isNewerVersion(info.version, SEAFARI_VERSION)) {
-            log("Seafari is up to date (" + SEAFARI_VERSION + ")");
+            updateLog("Up to date (" + SEAFARI_VERSION + ")");
             return;
           }
-          log("Seafari update available: " + info.version);
+          updateLog("Update available: " + info.version);
           showUpdateNotice(win, info.version, info.assetUrl);
         } catch(e) { log("checkSeafariUpdate error: " + e); }
       });
@@ -2091,22 +3092,39 @@ try {
           openUpdatePage(win, assetUrl);
           return;
         }
-        updateBtn.setAttribute("value", "Downloading update...");
-        downloadSeafariUpdate(win, assetUrl, version).then(function() {
-          updateBtn.setAttribute("value", "Opening installer...");
-        }).catch(function(err) {
+        if (seafariUpdateState.phase === "downloading") return;
+        downloadSeafariUpdate(win, assetUrl, version).catch(function(err) {
           log("downloadSeafariUpdate error: " + err);
-          updateBtn.setAttribute("value", "Update now");
-          openUpdatePage(win, assetUrl);
         });
       }, true);
       bar.appendChild(updateBtn);
+
+      // English: Follow the shared download state so this bar shows the same
+      // percentage as About, and keeps it after the bar was hidden and shown.
+      // Español: Sigue el estado compartido de la descarga para que esta barra
+      // muestre el mismo porcentaje que Acerca de, y lo mantenga al ocultarla.
+      var noticeRender = function(state) {
+        try {
+          if (state.phase === "downloading") {
+            updateBtn.setAttribute("value", "Downloading update..." +
+              (state.percent >= 0 ? " " + state.percent + "%" : ""));
+          } else if (state.phase === "ready") {
+            updateBtn.setAttribute("value", "Opening installer...");
+          } else if (state.phase === "error") {
+            updateBtn.setAttribute("value", "Download failed - retry");
+          } else {
+            updateBtn.setAttribute("value", "Update now");
+          }
+        } catch(e) {}
+      };
+      seafariUpdateAddListener(noticeRender);
 
       var close = doc.createXULElement ? doc.createXULElement("toolbarbutton") : doc.createElement("toolbarbutton");
       close.setAttribute("label", "\u2715");
       close.setAttribute("tooltiptext", "Hide");
       close.style.cssText = "color:#fff;opacity:0.8;cursor:pointer;min-width:20px;";
       close.addEventListener("click", function() {
+        try { seafariUpdateRemoveListener(noticeRender); } catch(e) {}
         try { bar.remove(); } catch(e) {}
       }, true);
       bar.appendChild(close);
@@ -2128,29 +3146,130 @@ try {
   }
 
   function downloadSeafariUpdate(win, url, version) {
-    // English: Download the new installer to %TEMP%, run it and quit Seafari so
-    // the setup can replace the locked files.
-    // Español: Descarga el instalador nuevo en %TEMP%, lo ejecuta y cierra
-    // Seafari para que el setup pueda reemplazar los archivos bloqueados.
-    return new win.Promise(function(resolve, reject) {
+    // English: Stream the installer to %TEMP% on the privileged network stack,
+    // then run it and quit so the setup can replace the locked files. The old
+    // fetch+arrayBuffer path buffered ~120 MB in chrome and failed on Windows.
+    // Progress goes to the shared state, so the UI can come and go while this
+    // keeps transferring; a second call reuses the transfer already running.
+    // Español: Descarga el instalador a %TEMP% en streaming con la pila
+    // privilegiada, lo ejecuta y cierra para que el setup reemplace los archivos
+    // bloqueados. El fetch+arrayBuffer anterior cargaba ~120 MB y fallaba en Windows.
+    // El progreso va al estado compartido, así la interfaz puede abrirse y cerrarse
+    // mientras la transferencia sigue; una segunda llamada reutiliza la que corre.
+    if (seafariDownloadPromise) return seafariDownloadPromise;
+    var PromiseCtor = (win && win.Promise) || Promise;
+    seafariUpdateSet({ phase: "downloading", version: version || "", received: 0, total: 0, error: "" });
+
+    var promise = new PromiseCtor(function(resolve, reject) {
+      var lastProgressAt = 0;
+      function fail(message) {
+        seafariUpdateSet({ phase: "error", error: message });
+        reject(new Error(message));
+      }
       try {
-        var IOUtils = ChromeUtils.importESModule("resource://gre/modules/IOUtils.sys.mjs").IOUtils;
+        var NetUtil = seafariNetUtil();
         var tmp = Services.dirsvc.get("TmpD", Components.interfaces.nsIFile);
         var dest = tmp.clone();
         dest.append("Seafari-" + version + "-windows-x64-setup.exe");
-        var destPath = dest.path;
+        updateLog("Download start v" + version + " -> " + dest.path);
+        updateLog("Download url " + url);
 
-        win.fetch(url, { redirect: "follow" }).then(function(response) {
-          if (!response.ok) throw new Error("HTTP " + response.status);
-          return response.arrayBuffer();
-        }).then(function(buffer) {
-          return IOUtils.write(destPath, new Uint8Array(buffer));
-        }).then(function() {
-          launchSeafariInstaller(dest);
-          resolve();
-        }).catch(reject);
-      } catch(e) { reject(e); }
+        var out = Components.classes["@mozilla.org/network/file-output-stream;1"]
+                            .createInstance(Components.interfaces.nsIFileOutputStream);
+        // WRONLY | CREATE_FILE | TRUNCATE
+        out.init(dest, 0x02 | 0x08 | 0x20, 0o644, 0);
+
+        var written = 0;
+        var writeFailed = null;
+        var bis = null;
+        var channel = NetUtil.newChannel({ uri: Services.io.newURI(url), loadUsingSystemPrincipal: true });
+        channel.asyncOpen({
+          onStartRequest: function(req) {
+            try {
+              var http = req.QueryInterface(Components.interfaces.nsIHttpChannel);
+              var clen = -1;
+              try { clen = http.getResponseHeader("content-length"); } catch(e) {}
+              updateLog("Response " + http.responseStatus + " " + http.URI.spec + " len=" + clen);
+              var total = parseInt(clen, 10);
+              if (total > 0) seafariUpdateSet({ total: total });
+              if (http.responseStatus >= 400) {
+                updateLog("HTTP error " + http.responseStatus + " for " + url);
+                try { req.cancel(Components.results.NS_BINDING_ABORTED); } catch(e) {}
+              }
+            } catch(e) { updateLog("onStartRequest error: " + e); }
+          },
+          onDataAvailable: function(req, stream, offset, count) {
+            // English: writeFrom() is not implemented on the file output stream
+            // (NS_ERROR_NOT_IMPLEMENTED), so read fixed-size chunks and write
+            // them. readBytes() gives a binary string that write() stores as-is.
+            // Español: writeFrom() no está implementado en el stream de fichero
+            // (NS_ERROR_NOT_IMPLEMENTED), así que se leen bloques y se escriben.
+            // readBytes() devuelve una cadena binaria que write() guarda tal cual.
+            try {
+              if (!bis) {
+                bis = Components.classes["@mozilla.org/binaryinputstream;1"]
+                                .createInstance(Components.interfaces.nsIBinaryInputStream);
+                bis.setInputStream(stream);
+              }
+              var remaining = count;
+              while (remaining > 0) {
+                var chunk = bis.readBytes(Math.min(remaining, 262144));
+                if (!chunk || !chunk.length) break;
+                out.write(chunk, chunk.length);
+                remaining -= chunk.length;
+                written += chunk.length;
+              }
+              // English: Repaint at most ~8 times per second; the stream delivers
+              // many small chunks and redrawing each one would stall the download.
+              // Español: Repintar como mucho ~8 veces por segundo; el stream entrega
+              // muchos bloques pequeños y redibujar cada uno frenaría la descarga.
+              var now = Date.now();
+              if (now - lastProgressAt >= 120) {
+                lastProgressAt = now;
+                seafariUpdateSet({ received: written });
+              }
+            } catch(e) {
+              writeFailed = String(e);
+              updateLog("Write error after " + written + " bytes: " + e);
+              try { req.cancel(Components.results.NS_BINDING_ABORTED); } catch(e2) {}
+            }
+          },
+          onStopRequest: function(req, status) {
+            try { out.close(); } catch(e) {}
+            try {
+              var size = dest.exists() ? dest.fileSize : 0;
+              var httpStatus = 0;
+              try { httpStatus = req.QueryInterface(Components.interfaces.nsIHttpChannel).responseStatus; } catch(e) {}
+              updateLog("Download stop: status=0x" + status.toString(16) + " http=" + httpStatus +
+                        " received=" + written + " file=" + size);
+              if (httpStatus >= 400) { fail("HTTP " + httpStatus); return; }
+              if (writeFailed) { fail("write: " + writeFailed); return; }
+              if (!Components.isSuccessCode(status)) { fail("0x" + status.toString(16)); return; }
+              if (size < 20 * 1024 * 1024) { fail("incomplete " + size + " bytes"); return; }
+              updateLog("Download ok: " + dest.path + " (" + size + " bytes)");
+              seafariUpdateSet({ phase: "ready", received: size, total: size });
+              launchSeafariInstaller(dest);
+              resolve();
+            } catch(e) {
+              updateLog("Download finish error: " + e);
+              fail(String(e));
+            }
+          }
+        }, null);
+      } catch(e) {
+        updateLog("Download setup error: " + e);
+        fail(String(e));
+      }
     });
+
+    // English: Keep the promise around while the transfer runs so a second click
+    // (or a reopened About popup) joins it instead of starting another download.
+    // Español: Mantener la promesa mientras dura la transferencia para que un
+    // segundo clic (o reabrir Acerca de) se una a ella en vez de descargar otra vez.
+    seafariDownloadPromise = promise;
+    promise.then(function() { seafariDownloadPromise = null; },
+                 function() { seafariDownloadPromise = null; });
+    return promise;
   }
 
   function launchSeafariInstaller(file) {
@@ -2401,7 +3520,7 @@ EOF
 echo "Preparing Theme Folder..."
 THEME_DIR="$FIREFOX_DIR/seafari-theme"
 mkdir -p "$THEME_DIR"
-cp -r MacTahoe userChrome.css userContent.css customChrome.css newtab.html "$THEME_DIR/"
+cp -r MacTahoe icons userChrome.css userContent.css customChrome.css newtab.html welcome.html "$THEME_DIR/"
 cp "seafari.png" "$THEME_DIR/seafari.png"
 
 # English: Bake the build target into the new tab pages. The Safari user-agent
@@ -3251,6 +4370,41 @@ patch_application_ini() {
 patch_application_ini "$FIREFOX_DIR/application.ini"
 patch_application_ini "$FIREFOX_DIR/browser/application.ini"
 
+# English: Drop the Tor daemon next to the browser. Only the binary, its shared
+# libraries and the GeoIP databases are needed; pluggable transports are left
+# out to keep the installer small.
+# Español: Copiar el demonio Tor junto al navegador. Solo hacen falta el binario,
+# sus bibliotecas y las bases GeoIP; los transportes conectables se omiten para
+# no engordar el instalador.
+if [ -n "$TOR_BUNDLE" ] && [ -s "$TOR_BUNDLE" ]; then
+    TOR_TMP=$(mktemp -d)
+    if tar -xzf "$TOR_BUNDLE" -C "$TOR_TMP" tor data/geoip data/geoip6 2>/dev/null; then
+        mkdir -p "$FIREFOX_DIR/tor"
+        find "$TOR_TMP/tor" -maxdepth 1 -type f -exec cp -f {} "$FIREFOX_DIR/tor/" \;
+        cp -f "$TOR_TMP/data/geoip" "$TOR_TMP/data/geoip6" "$FIREFOX_DIR/tor/" 2>/dev/null || true
+        chmod +x "$FIREFOX_DIR/tor/tor" "$FIREFOX_DIR/tor/tor.exe" 2>/dev/null || true
+        if [ "$TARGET_OS" != "windows" ]; then
+            cat > "$FIREFOX_DIR/tor/start-tor.sh" <<'TORSH'
+#!/bin/sh
+# English: Tor needs its bundled OpenSSL/Libevent libraries from this folder.
+# Español: Tor necesita las bibliotecas OpenSSL/Libevent incluidas en esta carpeta.
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+LD_LIBRARY_PATH="$DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$DIR/tor" "$@"
+TORSH
+            chmod +x "$FIREFOX_DIR/tor/start-tor.sh"
+        fi
+        cat > "$FIREFOX_DIR/tor/README.txt" <<'TORTXT'
+Tor Expert Bundle, (c) The Tor Project, Inc.
+Licensed under the BSD 3-Clause license: https://www.torproject.org/
+Bundled unmodified to let Seafari route traffic through the Tor network.
+TORTXT
+        echo "Tor bundled: $(du -sh "$FIREFOX_DIR/tor" | cut -f1)"
+    else
+        echo "WARNING: could not extract Tor; the Tor button will be hidden"
+    fi
+    rm -rf "$TOR_TMP"
+fi
+
 # English: Windows packaging — portable tree prepared the same way as on Linux,
 # then wrapped in an NSIS installer (per-user, no admin rights needed).
 # Español: Empaquetado de Windows — el árbol se prepara igual que en Linux y se
@@ -3267,9 +4421,35 @@ if [ "$TARGET_OS" == "windows" ]; then
     mv "$FIREFOX_DIR/firefox.exe" "$FIREFOX_DIR/seafari.exe"
     rm -f "$FIREFOX_DIR/firefox.exe.sig"
 
-    # English: Let Firefox offer itself as the default browser on Windows (its
-    # button talks to Windows Settings the right way). Linux keeps it disabled.
-    sed -i 's/"browser.shell.checkDefaultBrowser": false/"browser.shell.checkDefaultBrowser": true/' "$DIST_DIR/policies.json"
+    # English: The renamed binary still carries Firefox's VERSIONINFO (used by
+    # the taskbar and the pin dialog) until rcedit runs at install time. If that
+    # download fails, Windows keeps offering "Firefox"; rewrite the same-length
+    # UTF-16 strings now so the shipped binary already identifies as Seafari.
+    # Español: El binario renombrado aún lleva el VERSIONINFO de Firefox (lo usan
+    # la taskbar y el diálogo de anclaje) hasta que rcedit se ejecuta al instalar.
+    # Si esa descarga falla, Windows sigue ofreciendo "Firefox"; se reescriben ya
+    # esas cadenas UTF-16 (misma longitud) para que el binario sea Seafari.
+    perl -0777 -pi -e 's/F\x00i\x00r\x00e\x00f\x00o\x00x\x00/S\x00e\x00a\x00f\x00a\x00r\x00i\x00/g' "$FIREFOX_DIR/seafari.exe"
+    perl -0777 -pi -e 's/f\x00i\x00r\x00e\x00f\x00o\x00x\x00\.\x00e\x00x\x00e\x00/s\x00e\x00a\x00f\x00a\x00r\x00i\x00\.\x00e\x00x\x00e\x00/g' "$FIREFOX_DIR/seafari.exe"
+
+    # English: Remove the two Firefox leftovers that keep nagging after install:
+    # the Start-menu tile manifest (keyed to firefox.exe, already renamed) and the
+    # default-browser agent, which prompts to pin/restore "Firefox" and points at
+    # Mozilla's identity. Seafari doesn't need either.
+    # Español: Quitar los dos restos de Firefox que siguen dando la lata tras
+    # instalar: el manifiesto del mosaico del menú Inicio (ligado a firefox.exe,
+    # ya renombrado) y el agente de navegador predeterminado, que pide anclar o
+    # restaurar "Firefox" y apunta a la identidad de Mozilla. Seafari no usa ninguno.
+    rm -f "$FIREFOX_DIR/firefox.VisualElementsManifest.xml"
+    rm -f "$FIREFOX_DIR/default-browser-agent.exe"
+
+    # English: Keep the stock "set as default browser" prompt off: on Windows it
+    # opens a small extra window with unthemed Firefox chrome on launch. Seafari
+    # is still registered as a browser, the user can pick it in Windows Settings.
+    # Español: Mantener apagado el aviso de "navegador predeterminado": en Windows
+    # abre una ventana pequeña con el chrome de Firefox sin tema al arrancar.
+    # Seafari sigue registrado como navegador, se elige desde Ajustes de Windows.
+    sed -i 's/"browser.shell.checkDefaultBrowser": true/"browser.shell.checkDefaultBrowser": false/' "$DIST_DIR/policies.json"
 
     # English: Same preference defaults the Linux wrapper writes. Firefox only
     # reads user.js at startup, so it must contain everything: a partial file
@@ -3288,8 +4468,24 @@ user_pref("browser.search.order.1", "Google");
 user_pref("browser.fixup.alternate.enabled", false);
 user_pref("browser.urlbar.dnsResolveSingleWordsAfterSearch", 0);
 user_pref("browser.startup.page", 1);
+user_pref("browser.startup.homepage", "about:newtab");
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("browser.tabs.inTitlebar", 1);
+// English: No first-run onboarding or default-browser prompt on Windows: both
+// open small windows with stock Firefox chrome before the theme is applied.
+// Español: Sin onboarding de primer arranque ni aviso de navegador predeterminado:
+// ambos abren ventanas pequeñas con el chrome de Firefox sin el tema.
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.aboutwelcome.experimentsGate.enabled", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.windowsLaunchOnLogin", false);
+// English: Firefox's startup promos silently pin/default the browser via shell
+// actions that resolve the Firefox identity: on this renamed build they end up
+// pinning an unpatched Firefox. Seafari pins itself from the installer instead.
+// Español: Los avisos de arranque de Firefox anclan/predeterminan el navegador
+// con acciones que resuelven la identidad de Firefox: en esta build renombrada
+// acaban anclando un Firefox sin parchear. Seafari se ancla desde el instalador.
+user_pref("browser.bypassAutoTriggerActions", true);
 WINPREFS
 
     # English: Firefox copies defaults/profile into every new profile, so a
@@ -3357,6 +4553,21 @@ WINPREFS
 
   #nav-bar .titlebar-button:hover  { filter: brightness(0.92) !important; }
   #nav-bar .titlebar-button:active { filter: brightness(0.8) !important; }
+
+  /* English: Optional setting (new tab → Customize → Window) for desktop
+   * themes that draw their own titlebar: hide the traffic lights and give the
+   * reserved space back to the toolbar.
+   * Español: Ajuste opcional (nueva pestaña → Personalizar → Ventana) para
+   * temas de escritorio que dibujan su propia barra de título: oculta los
+   * semáforos y devuelve el espacio reservado a la barra de herramientas. */
+  :root[seafari-hide-window-controls] #nav-bar,
+  :root[seafari-hide-window-controls][customtitlebar] #nav-bar {
+    padding-left: 8px !important;
+  }
+
+  :root[seafari-hide-window-controls] #nav-bar > .titlebar-buttonbox-container {
+    display: none !important;
+  }
 
   :root[inFullscreen] #nav-bar {
     padding-left: 8px !important;
@@ -3507,6 +4718,7 @@ WINTXT
         cat <<EOF > "$WORKSPACE/seafari.nsi"
 Unicode true
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
 Name "Seafari"
 OutFile "$WIN_INSTALLER"
 InstallDir "\$LOCALAPPDATA\\Programs\\Seafari"
@@ -3517,11 +4729,54 @@ SetCompressorDictSize 64
 BrandingText "Seafari - Inled Group"
 ${ICON_DEFINES}
 ${INSTALLER_ART_DEFINES}
+
+; English: A previous install turns this run into an in-place update: pages say
+; "Update", the folder page is skipped and the running browser is closed before
+; any file is overwritten.
+; Español: Una instalación previa convierte esta ejecución en una actualización
+; en el sitio: las páginas dicen "Actualizar", se salta la de carpeta y el
+; navegador abierto se cierra antes de sobrescribir ningún archivo.
+Var IS_UPDATE
+Var INSTALLED_VERSION
+
+Function .onInit
+  ReadRegStr \$INSTALLED_VERSION HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Seafari" "DisplayVersion"
+  ReadRegStr \$0 HKCU "Software\\Seafari" "InstallDir"
+  \${If} \$0 != ""
+  \${AndIf} \${FileExists} "\$0\\seafari.exe"
+    StrCpy \$IS_UPDATE "1"
+    StrCpy \$INSTDIR \$0
+  \${Else}
+    StrCpy \$IS_UPDATE "0"
+  \${EndIf}
+FunctionEnd
+
+Function DirectoryPagePre
+  ; English: Updates always go to the existing folder, so asking for a path
+  ; would only let the user break the install.
+  ; Español: Las actualizaciones van siempre a la carpeta existente, así que
+  ; pedir una ruta solo dejaría romper la instalación.
+  \${If} \$IS_UPDATE == "1"
+    Abort
+  \${EndIf}
+FunctionEnd
+
+Function InstallPageShow
+  \${If} \$IS_UPDATE == "1"
+    !insertmacro MUI_HEADER_TEXT "Updating Seafari" "Closing the running browser and updating Seafari to ${VERSION}."
+  \${Else}
+    !insertmacro MUI_HEADER_TEXT "Installing Seafari" "Setup is installing Seafari ${VERSION} on your computer."
+  \${EndIf}
+FunctionEnd
+
 !define MUI_WELCOMEPAGE_TITLE "Welcome to Seafari"
 !define MUI_WELCOMEPAGE_TEXT "Seafari is a macOS-style browser built on Firefox.$\r$\n$\r$\nIt installs for your user only, so no administrator rights are needed.$\r$\n$\r$\nSeafari will be installed in:$\r$\n%LOCALAPPDATA%\\Programs\\Seafari"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW WelcomePageShow
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_DIRECTORYPAGE_TEXT_TOP "Setup will install Seafari in the following folder. Click Next to continue."
+!define MUI_PAGE_CUSTOMFUNCTION_PRE DirectoryPagePre
 !insertmacro MUI_PAGE_DIRECTORY
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW InstallPageShow
 !insertmacro MUI_PAGE_INSTFILES
 ; English: Exec cannot start a .vbs directly, so the finish page calls a
 ; function that launches it through wscript.exe.
@@ -3541,6 +4796,25 @@ ${INSTALLER_ART_DEFINES}
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_LANGUAGE "English"
 
+; English: The welcome page is created by nsDialogs, so its title and text are
+; replaced at runtime for an update. Declared after the pages on purpose: that
+; is where MUI2 declares $mui.WelcomePage.*.
+; Español: La página de bienvenida se crea con nsDialogs, así que su título y su
+; texto se cambian en ejecución cuando es una actualización. Se declara después
+; de las páginas a propósito: ahí es donde MUI2 declara $mui.WelcomePage.*.
+Function WelcomePageShow
+  \${If} \$IS_UPDATE == "1"
+    SendMessage \$mui.WelcomePage.Title \${WM_SETTEXT} 0 "STR:Update Seafari"
+    StrCpy \$0 "Seafari"
+    \${If} \$INSTALLED_VERSION != ""
+      StrCpy \$0 "Seafari \$INSTALLED_VERSION"
+    \${EndIf}
+    StrCpy \$1 " is already installed, so Setup will update it to ${VERSION} in place.$\r$\n$\r$\nAny running Seafari window is closed when you click Next, and your profile, settings and tabs are kept.$\r$\n$\r$\nNo administrator rights are needed."
+    StrCpy \$0 "\$0\$1"
+    SendMessage \$mui.WelcomePage.Text \${WM_SETTEXT} 0 "STR:\$0"
+  \${EndIf}
+FunctionEnd
+
 Function LaunchSeafari
   Exec '"\$SYSDIR\\wscript.exe" "\$INSTDIR\\Seafari.vbs"'
 FunctionEnd
@@ -3548,14 +4822,90 @@ FunctionEnd
 Section "Install"
   SectionIn RO
   SetShellVarContext current
+
+  ; English: A running Seafari keeps its own files locked. Close it as soon as
+  ; the user clicks Next; /T is intentionally not used because the installer is
+  ; launched by the browser and would kill itself.
+  ; Español: Un Seafari abierto mantiene bloqueados sus propios archivos. Se
+  ; cierra en cuanto se pulsa Siguiente; no se usa /T a propósito porque el
+  ; instalador lo lanza el navegador y se mataría a sí mismo.
+  nsExec::ExecToLog '"\$SYSDIR\taskkill.exe" /IM seafari.exe /F'
+  Pop \$0
+  Sleep 1500
+
   SetOutPath "\$INSTDIR"
   File /r "$ROOT_DIR/$FIREFOX_DIR/*"
+
+  ; English: Older Seafari builds kept Mozilla's firefox.exe inside this folder,
+  ; and Windows (or Firefox's own pin action) ended up pinning that unpatched
+  ; binary. Drop the leftovers so only seafari.exe remains.
+  ; Español: Builds antiguas de Seafari dejaban el firefox.exe de Mozilla en esta
+  ; carpeta, y Windows (o la acción de anclar de Firefox) acababa anclando ese
+  ; binario sin parchear. Se borran los restos para que solo quede seafari.exe.
+  Delete "\$INSTDIR\\firefox.exe"
+  Delete "\$INSTDIR\\firefox.exe.sig"
+  Delete "\$INSTDIR\\firefox.ico"
+  Delete "\$INSTDIR\\firefox.VisualElementsManifest.xml"
+  Delete "\$INSTDIR\\default-browser-agent.exe"
 ${RCEDIT_NSIS}
   WriteUninstaller "\$INSTDIR\\Uninstall.exe"
   CreateDirectory "\$SMPROGRAMS\\Seafari"
-  CreateShortcut "\$SMPROGRAMS\\Seafari\\Seafari.lnk" "\$INSTDIR\\Seafari.vbs" "" "${WIN_ICON_PATH}" 0
+  ; English: Point the Start Menu/Desktop shortcuts at the exe (not the VBS
+  ; helper): Windows can only pin a real application, and a wscript target was
+  ; what made the pin dialog look like Firefox.
+  ; Español: Apuntar los accesos de Inicio/Escritorio al exe (no al VBS):
+  ; Windows solo puede anclar una aplicación real, y un destino wscript era lo
+  ; que hacía que el diálogo de anclaje pareciera Firefox.
+  CreateShortcut "\$SMPROGRAMS\\Seafari\\Seafari.lnk" "\$INSTDIR\\seafari.exe" '--name seafari --profile $\"\$APPDATA\\Seafari$\"' "${WIN_ICON_PATH}" 0
   CreateShortcut "\$SMPROGRAMS\\Seafari\\Reset Seafari.lnk" "\$INSTDIR\\SeafariReset.vbs" "" "${WIN_ICON_PATH}" 0
-  CreateShortcut "\$DESKTOP\\Seafari.lnk" "\$INSTDIR\\Seafari.vbs" "" "${WIN_ICON_PATH}" 0
+  CreateShortcut "\$DESKTOP\\Seafari.lnk" "\$INSTDIR\\seafari.exe" '--name seafari --profile $\"\$APPDATA\\Seafari$\"' "${WIN_ICON_PATH}" 0
+
+  ; English: Windows blocks the shell "pin to taskbar" verb for installers, so a
+  ; fresh install drops a shortcut in the pinned-taskbar folder instead. It
+  ; points at seafari.exe with Seafari's own profile, so the pin opens Seafari
+  ; (not a stray Firefox) and groups correctly in the taskbar.
+  ; Español: Windows bloquea la acción "anclar a la barra de tareas" para
+  ; instaladores, así que una instalación nueva deja un acceso en la carpeta de
+  ; anclados. Apunta a seafari.exe con el perfil de Seafari, así el anclaje abre
+  ; Seafari (y no un Firefox suelto) y se agrupa bien en la barra.
+  ; English: Refresh it on updates too: an update used to skip this, so the
+  ; only pin left was the manual one, which launches seafari.exe without
+  ; --profile and ends up looking like a stock Firefox.
+  ; Español: Refrescarlo también en actualizaciones: antes se saltaba, así que
+  ; el único anclaje era el manual, que lanza seafari.exe sin --profile y acaba
+  ; pareciendo un Firefox sin configurar.
+  CreateDirectory "\$APPDATA\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar"
+  CreateShortcut "\$APPDATA\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Seafari.lnk" "\$INSTDIR\\seafari.exe" '--name seafari --profile $\"\$APPDATA\\Seafari$\"' "${WIN_ICON_PATH}" 0
+
+  ; English: A taskbar pin created from the live window runs seafari.exe with no
+  ; arguments. Point the default profile root at Seafari's real profile so that
+  ; launch opens the user's Seafari instead of creating a fresh Firefox-like one.
+  ; Español: Un anclaje creado desde la ventana ejecuta seafari.exe sin
+  ; argumentos. Apuntar la raíz de perfiles por defecto al perfil real de Seafari
+  ; para que abra su Seafari en vez de crear uno nuevo tipo Firefox.
+  CreateDirectory "\$APPDATA\\Inled Group\\Seafari"
+  FileOpen \$0 "\$APPDATA\\Inled Group\\Seafari\\profiles.ini" w
+  FileWrite \$0 "[Profile0]$\r$\nName=Seafari$\r$\nIsRelative=0$\r$\nPath=\$APPDATA\\Seafari$\r$\nDefault=1$\r$\n$\r$\n[General]$\r\nStartWithLastProfile=1$\r$\nVersion=2$\r$\n"
+  FileClose \$0
+  ; English: Cover builds whose vendor metadata resolves to Mozilla instead of
+  ; Inled Group; an unused profiles.ini is harmless.
+  ; Español: Cubrir builds cuyo vendor resuelve a Mozilla en vez de Inled
+  ; Group; un profiles.ini sin usar no molesta.
+  CreateDirectory "\$APPDATA\\Mozilla\\Seafari"
+  FileOpen \$0 "\$APPDATA\\Mozilla\\Seafari\\profiles.ini" w
+  FileWrite \$0 "[Profile0]$\r$\nName=Seafari$\r$\nIsRelative=0$\r\nPath=\$APPDATA\\Seafari$\r$\nDefault=1$\r$\n$\r$\n[General]$\r$\nStartWithLastProfile=1$\r$\nVersion=2$\r$\n"
+  FileClose \$0
+
+  ; English: Always lay down the theme in the real profile. A taskbar pin runs
+  ; seafari.exe directly (no Seafari.cmd), so relying on a previous launcher run
+  ; left the profile without chrome/ and the browser looked unthemed.
+  ; Español: Copiar siempre el tema al perfil real. Un anclaje ejecuta
+  ; seafari.exe directamente (sin Seafari.cmd), así que depender de un arranque
+  ; previo dejaba el perfil sin chrome/ y el navegador se veía sin tema.
+  CreateDirectory "\$APPDATA\\Seafari\\chrome"
+  nsExec::ExecToLog '"\$SYSDIR\robocopy.exe" "\$INSTDIR\seafari-theme" "\$APPDATA\\Seafari\\chrome" /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1'
+  Pop \$0
+  CopyFiles /SILENT "\$INSTDIR\\seafari-prefs.js" "\$APPDATA\\Seafari\\user.js"
   WriteRegStr HKCU "Software\\Seafari" "InstallDir" "\$INSTDIR"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Seafari" "DisplayName" "Seafari"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Seafari" "DisplayVersion" "$VERSION"
@@ -3606,6 +4956,7 @@ SectionEnd
 Section "Uninstall"
   SetShellVarContext current
   Delete "\$DESKTOP\\Seafari.lnk"
+  Delete "\$APPDATA\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Seafari.lnk"
   RMDir /r "\$SMPROGRAMS\\Seafari"
   RMDir /r "\$INSTDIR"
   DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Seafari"
@@ -3641,7 +4992,30 @@ HERE=$(dirname $(readlink -f $0))
 if [ -d "$HERE/firefox" ]; then LIB_DIR="$HERE/firefox"; elif [ -d "$HERE/usr/lib/seafari" ]; then LIB_DIR="$HERE/usr/lib/seafari"; elif [ -d "/usr/lib/seafari" ]; then LIB_DIR="/usr/lib/seafari"; else LIB_DIR="$HERE/firefox"; fi
 PROFILE_DIR="${SEAFARI_PROFILE:-$HOME/.mozilla/seafari-profile}"
 mkdir -p "$PROFILE_DIR/chrome"
-cp -r "$LIB_DIR/seafari-theme/"* "$PROFILE_DIR/chrome/"
+# English: After a crash Firefox leaves a stale lock; the next launch then says
+# the profile is in use and offers to create a new one, which loses the theme.
+# Remove it only when the PID that owns it is no longer alive.
+# Español: Tras un cierre forzado Firefox deja un lock huérfano; el siguiente
+# arranque dice que el perfil está en uso y ofrece crear uno nuevo, perdiendo el
+# tema. Borrarlo solo cuando el PID dueño ya no existe.
+if [ -L "$PROFILE_DIR/lock" ]; then
+  LOCK_TARGET=$(readlink "$PROFILE_DIR/lock")
+  LOCK_PID=${LOCK_TARGET##*:+}
+  LOCK_PID=${LOCK_PID##*:}
+  if kill -0 "$LOCK_PID" 2>/dev/null; then
+    # English: Seafari is already running. Starting a second process on the
+    # same profile makes Firefox offer to create a new profile and lose the
+    # theme/extensions, so just leave the running window in charge.
+    # Español: Seafari ya está abierto. Arrancar un segundo proceso sobre el
+    # mismo perfil hace que Firefox ofrezca crear un perfil nuevo y perder el
+    # tema/extensiones, así que dejar la ventana abierta al mando.
+    exit 0
+  fi
+  rm -f "$PROFILE_DIR/lock" "$PROFILE_DIR/.parentlock"
+elif [ -f "$PROFILE_DIR/.parentlock" ]; then
+  rm -f "$PROFILE_DIR/.parentlock"
+fi
+cp -rf "$LIB_DIR/seafari-theme/." "$PROFILE_DIR/chrome/"
 USER_JS="$PROFILE_DIR/user.js"
 if [ ! -f "$USER_JS" ]; then touch "$USER_JS"; fi
 # Clean and add stylesheet and search preference defaults to prevent system overriding
@@ -3701,7 +5075,11 @@ echo "=== Seafari Session Start: $(date) ===" > "$CRASH_LOG"
 
 # Run Firefox capturing logs
 export MOZ_CRASHREPORTER_DISABLE=1
-"$LIB_DIR/firefox" --name "seafari" --class "seafari" --profile "$PROFILE_DIR" -no-remote "$@" 2>&1 | tee -a "$CRASH_LOG"
+# English: No -no-remote: a second launch must hand off to the running
+# instance instead of fighting over the profile.
+# Español: Sin -no-remote: un segundo arranque debe entregar la URL a la
+# instancia abierta en vez de pelearse por el perfil.
+"$LIB_DIR/firefox" --name "seafari" --class "seafari" --profile "$PROFILE_DIR" "$@" 2>&1 | tee -a "$CRASH_LOG"
 EXIT_CODE=${PIPESTATUS[0]}
 
 echo "=== Seafari Session End with exit code $EXIT_CODE ===" >> "$CRASH_LOG"
