@@ -51,44 +51,48 @@ EXT_DIR="$DIST_DIR/extensions"
 ROOT_DIR=$(pwd)
 
 # Determine download URLs based on architecture
-# English: Windows builds are made from Mozilla's official 7-Zip SFX installer:
-# Mozilla no longer ships a .zip for Windows, but the .exe is a 7z archive whose
-# core/ directory is the same tree we patch on Linux.
-# Español: Los builds de Windows salen del instalador oficial de Mozilla, que es
-# un SFX de 7-Zip: Mozilla ya no publica .zip para Windows, pero el .exe contiene
-# un directorio core/ con la misma estructura que parcheamos en Linux.
+# English: Seafari is built from the official Waterfox release. Waterfox keeps
+# Firefox's layout (application.ini, omni.ja, browser/omni.ja), so the same
+# patch-and-repack step works. Linux ships a .tar.bz2; Windows ships a 7-Zip SFX
+# installer whose core/ directory is the same tree.
+# Español: Seafari se construye desde la release oficial de Waterfox. Waterfox
+# conserva la estructura de Firefox (application.ini, omni.ja, browser/omni.ja),
+# así que el mismo paso de parcheo y recompresión funciona. Linux publica un
+# .tar.bz2; Windows publica un instalador SFX de 7-Zip cuyo core/ es el mismo árbol.
+if [ -z "${WATERFOX_VERSION:-}" ]; then
+    WATERFOX_VERSION=$(curl -fsSL --max-time 25 https://api.github.com/repos/BrowserWorks/Waterfox/releases/latest 2>/dev/null \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)
+fi
+if [ -z "${WATERFOX_VERSION:-}" ]; then
+    echo "WARNING: could not resolve the latest Waterfox version; using the pinned fallback"
+    WATERFOX_VERSION="6.7.10"
+fi
+WATERFOX_VERSION="${WATERFOX_VERSION#v}"
+WF_BASE_URL="https://cdn.waterfox.com/waterfox/releases/$WATERFOX_VERSION"
+echo "Using Waterfox $WATERFOX_VERSION as Seafari base"
+
 if [ "$TARGET_OS" == "windows" ]; then
     case "$ARCH_TYPE" in
-        amd64) WIN_ARCH="win64"; WIN_PKG_ARCH="x64" ;;
-        arm64) WIN_ARCH="win64-aarch64"; WIN_PKG_ARCH="arm64" ;;
+        amd64) WIN_ARCH="WINNT_x86_64"; WIN_PKG_ARCH="x64" ;;
+        arm64) WIN_ARCH="WINNT_aarch64"; WIN_PKG_ARCH="arm64" ;;
         *) echo "Unsupported architecture for Windows: $ARCH_TYPE"; exit 1 ;;
     esac
-    FF_WIN_VERSION=$(wget -qO- https://product-details.mozilla.org/1.0/firefox_versions.json \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin)["LATEST_FIREFOX_VERSION"])')
-    if [ -z "$FF_WIN_VERSION" ]; then
-        echo "ERROR: Could not resolve the latest Firefox version"
-        exit 1
-    fi
-    echo "Using Firefox $FF_WIN_VERSION ($WIN_ARCH) as Seafari base"
-    FF_URL="https://ftp.mozilla.org/pub/firefox/releases/$FF_WIN_VERSION/$WIN_ARCH/en-US/Firefox%20Setup%20$FF_WIN_VERSION.exe"
-    BASE_ARCHIVE="firefox-setup.exe"
+    FF_URL="$WF_BASE_URL/$WIN_ARCH/Waterfox%20Setup%20$WATERFOX_VERSION.exe"
+    BASE_ARCHIVE="waterfox-setup.exe"
 elif [ "$ARCH_TYPE" == "amd64" ]; then
-    FF_URL="https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
+    FF_URL="$WF_BASE_URL/Linux_x86_64/waterfox-$WATERFOX_VERSION.tar.bz2"
     DEB_ARCH="amd64"
     RPM_ARCH="x86_64"
     APPIMAGE_ARCH="x86_64"
     APPIMAGE_TOOL_URL="https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage"
-    BASE_ARCHIVE="firefox.tar.xz"
+    BASE_ARCHIVE="waterfox.tar.bz2"
 elif [ "$ARCH_TYPE" == "arm64" ]; then
-    # Note: Mozilla doesn't provide a direct "latest-ssl" redirect for Linux ARM64 in the same way.
-    # We use the specific version or a known working URL structure.
-    # For CI/Automated builds, we'll try to fetch the latest stable.
-    FF_URL="https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64-aarch64&lang=en-US"
+    FF_URL="$WF_BASE_URL/Linux_aarch64/waterfox-$WATERFOX_VERSION.tar.bz2"
     DEB_ARCH="arm64"
     RPM_ARCH="aarch64"
     APPIMAGE_ARCH="aarch64"
     APPIMAGE_TOOL_URL="https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-aarch64.AppImage"
-    BASE_ARCHIVE="firefox.tar.xz"
+    BASE_ARCHIVE="waterfox.tar.bz2"
 else
     echo "Unsupported architecture: $ARCH_TYPE"
     exit 1
@@ -105,7 +109,7 @@ mkdir -p "$CACHE_DIR"
 # Español: Empaquetar el Tor Expert Bundle para que el botón Tor funcione sin
 # instalar nada. Windows arm64 no tiene bundle oficial, así que allí el botón se
 # oculta en vez de ofrecer un proxy roto.
-TOR_VERSION="16.0.3"
+TOR_VERSION="16.0.4"
 if [ "$TARGET_OS" == "windows" ]; then
     case "$ARCH_TYPE" in
         amd64) TOR_PLATFORM="windows-x86_64" ;;
@@ -158,7 +162,7 @@ check_xpi() {
 check_7z() {
     local file="$1"
     if [ -f "$file" ] && [ -s "$file" ]; then
-        if 7z l "$file" 2>/dev/null | grep -q 'core/firefox\.exe'; then
+        if 7z l "$file" 2>/dev/null | grep -q 'core/waterfox\.exe'; then
             return 0
         fi
     fi
@@ -171,7 +175,7 @@ if [ "$TARGET_OS" == "windows" ]; then
         exit 1
     fi
     if ! check_7z "$CACHE_DIR/$BASE_ARCHIVE"; then
-        echo "Downloading fresh Seafari base for Windows ($WIN_ARCH $FF_WIN_VERSION)..."
+        echo "Downloading fresh Seafari base for Windows ($WIN_ARCH $WATERFOX_VERSION)..."
         rm -f "$CACHE_DIR/$BASE_ARCHIVE" "$CACHE_DIR/$BASE_ARCHIVE.tmp"
         wget -L -O "$CACHE_DIR/$BASE_ARCHIVE.tmp" "$FF_URL"
         if check_7z "$CACHE_DIR/$BASE_ARCHIVE.tmp"; then
@@ -199,12 +203,6 @@ else
     echo "Using cached Seafari base tarball from $CACHE_DIR/$BASE_ARCHIVE"
 fi
 
-if ! check_xpi "$CACHE_DIR/ublock_origin.xpi"; then
-    echo "Downloading uBlock Origin..."
-    rm -f "$CACHE_DIR/ublock_origin.xpi"
-    wget -O "$CACHE_DIR/ublock_origin.xpi" "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
-fi
-
 if ! check_xpi "$CACHE_DIR/adaptive_tab_bar_colour.xpi"; then
     echo "Downloading Adaptive Tab Bar Colour..."
     rm -f "$CACHE_DIR/adaptive_tab_bar_colour.xpi"
@@ -212,67 +210,12 @@ if ! check_xpi "$CACHE_DIR/adaptive_tab_bar_colour.xpi"; then
 fi
 
 cp "$CACHE_DIR/$BASE_ARCHIVE" "$WORKSPACE/$BASE_ARCHIVE"
-cp "$CACHE_DIR/ublock_origin.xpi" "$WORKSPACE/ublock_origin.xpi"
 cp "$CACHE_DIR/adaptive_tab_bar_colour.xpi" "$WORKSPACE/adaptive_tab_bar_colour.xpi"
 
-# Patch uBlock Origin to allow external messaging
-echo "Patching uBlock Origin XPI to allow external messaging..."
-mkdir -p "$WORKSPACE/ublock_temp"
-unzip -q "$WORKSPACE/ublock_origin.xpi" -d "$WORKSPACE/ublock_temp"
-
-python3 -c '
-import json
-import os
-manifest_path = "'"$ROOT_DIR/$WORKSPACE"'/ublock_temp/manifest.json"
-if os.path.exists(manifest_path):
-    with open(manifest_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    data["externally_connectable"] = {
-        "ids": ["tab-overview@seafari.org"]
-    }
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-'
-
-# Append our custom message listener to js/background.js
-cat <<'EOF' >> "$WORKSPACE/ublock_temp/js/background.js"
-
-// Seafari NTP integration listener
-if (typeof browser !== 'undefined' && browser.runtime && browser.runtime.onMessageExternal) {
-  browser.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
-    if (sender.id === "tab-overview@seafari.org") {
-      if (message && message.action === "getUblockStats") {
-        var totalBlocked = 0;
-        try {
-          var ub = typeof µBlock !== 'undefined' ? µBlock : (typeof µb !== 'undefined' ? µb : (typeof uBlock0 !== 'undefined' ? uBlock0 : (typeof uBlock !== 'undefined' ? uBlock : null)));
-          if (ub) {
-            if (ub.requestStats && typeof ub.requestStats.blockedCount === "number") {
-              totalBlocked = ub.requestStats.blockedCount;
-            } else if (ub.stats && typeof ub.stats.blocked === "number") {
-              totalBlocked = ub.stats.blocked;
-            } else if (ub.localSettings && typeof ub.localSettings.blockedRequestCount === "number") {
-              totalBlocked = ub.localSettings.blockedRequestCount;
-            } else if (typeof ub.blockedRequestCount === "number") {
-              totalBlocked = ub.blockedRequestCount;
-            }
-          }
-        } catch(e) {
-          totalBlocked = -1;
-        }
-        sendResponse({ totalBlocked: totalBlocked });
-        return true;
-      }
-    }
-    return false;
-  });
-}
-EOF
-
-# Repack uBlock Origin
-rm -f "$WORKSPACE/ublock_origin.xpi"
-(cd "$WORKSPACE/ublock_temp" && zip -q -r "$ROOT_DIR/$WORKSPACE/ublock_origin.xpi" .)
-rm -rf "$WORKSPACE/ublock_temp"
-
+# English: uBlock Origin is gone: Waterfox ships its own blocker, so Seafari
+# only bundles Adaptive Tab Bar Colour.
+# Español: uBlock Origin desaparece: Waterfox trae su propio bloqueador, así
+# que Seafari solo empaqueta Adaptive Tab Bar Colour.
 if [ "$TARGET_OS" == "windows" ]; then
     echo "Extracting Windows Seafari base (7z SFX)..."
     mkdir -p "$WORKSPACE/win_extract"
@@ -285,9 +228,19 @@ if [ "$TARGET_OS" == "windows" ]; then
     rm -rf "$WORKSPACE/win_extract"
 else
     echo "Extracting Seafari base..."
-    tar xf "$WORKSPACE/$BASE_ARCHIVE" -C "$WORKSPACE"
-    # Rename extracted folder if it's not named 'firefox'
-    mv $WORKSPACE/firefox* $WORKSPACE/firefox 2>/dev/null || true
+    mkdir -p "$WORKSPACE/extract"
+    tar xf "$WORKSPACE/$BASE_ARCHIVE" -C "$WORKSPACE/extract"
+    # English: The tarball top folder is named waterfox-<version>; normalise it
+    # so the rest of the script keeps using $FIREFOX_DIR.
+    # Español: La carpeta raíz del tarball se llama waterfox-<versión>; se
+    # normaliza para que el resto del script siga usando $FIREFOX_DIR.
+    WF_TOP_DIR=$(find "$WORKSPACE/extract" -maxdepth 1 -mindepth 1 -type d | head -n1)
+    if [ -z "$WF_TOP_DIR" ]; then
+        echo "ERROR: unexpected Waterfox tarball layout"
+        exit 1
+    fi
+    mv "$WF_TOP_DIR" "$WORKSPACE/firefox"
+    rm -rf "$WORKSPACE/extract"
 fi
 
 if [ ! -f "seafari.png" ]; then
@@ -298,7 +251,6 @@ fi
 echo "Configuring Distribution and Policies..."
 mkdir -p "$EXT_DIR"
 cp -r "$ROOT_DIR/tab-overview" "$FIREFOX_DIR/tab-overview"
-cp "$WORKSPACE/ublock_origin.xpi" "$EXT_DIR/uBlock0@raymondhill.net.xpi"
 cp "$WORKSPACE/adaptive_tab_bar_colour.xpi" "$EXT_DIR/ATBC@EasonWong.xpi"
 
 cat <<EOF > "$DIST_DIR/policies.json"
@@ -308,9 +260,13 @@ cat <<EOF > "$DIST_DIR/policies.json"
     "DisableAppUpdate": true,
     "DisableDefaultBrowserAgent": true,
     "SearchEngines": {
-      "Default": "Google"
+      "Default": "Startpage"
     },
     "Preferences": {
+      "waterfox.blocker.allowSearchPartnerAds": { "Value": false, "Status": "locked" },
+      "extensions.activeThemeID": { "Value": "default-theme@mozilla.org", "Status": "locked" },
+      "browser.theme.waterfox.browserStyle": { "Value": "nova", "Status": "locked" },
+      "browser.nova.enabled": { "Value": true, "Status": "locked" },
       "toolkit.legacyUserProfileCustomizations.stylesheets": true,
       "keyword.enabled": true,
       "browser.search.suggest.enabled": true,
@@ -328,6 +284,7 @@ cat <<EOF > "$DIST_DIR/policies.json"
       "browser.startup.homepage_override.mstone": "ignore",
       "browser.newtabpage.enabled": true,
       "browser.newtabpage.url": "about:newtab",
+      "extensions.webextensions.remote": false,
       "browser.newtabpage.activity-stream.enabled": false,
       "browser.newtabpage.activity-stream.showSearch": false,
       "browser.newtabpage.activity-stream.showTopSites": true,
@@ -340,13 +297,26 @@ cat <<EOF > "$DIST_DIR/policies.json"
       "browser.newtabpage.activity-stream.feeds.section.highlights": true,
       "browser.newtabpage.activity-stream.topSitesRows": 1,
       "browser.newtabpage.activity-stream.highlights.rows": 1,
-      "browser.preonboarding.enabled": true,
+      "browser.preonboarding.enabled": false,
+      "browser.aboutwelcome.enabled": false,
+      "browser.aboutwelcome.experimentsGate.enabled": false,
+      "browser.startup.upgradeDialog.enabled": false,
+      "browser.theme.waterfox.browserStyle": "nova",
+      "browser.nova.enabled": true,
+      "browser.theme.waterfox.chromeSheet": 0,
+      "browser.theme.waterfox.mode": "system",
+      "browser.theme.waterfox.color": "default",
+      "waterfox.search.suggestions.useProxy": false,
+      "browser.search.param.waterfox_attribution_qwant": "",
+      "browser.search.param.waterfox_attribution_ddg": "",
+      "browser.search.param.waterfox_attribution_ecosia": "",
+      "browser.search.param.waterfox_ai_google": "",
+      "browser.search.param.waterfox_ai_bing": "",
+      "browser.search.param.waterfox_ai_qwant": "",
       "termsofuse.bypassNotification": true,
       "termsofuse.acceptedVersion": 999,
       "datareporting.policy.dataSubmissionPolicyAcceptedVersion": 999,
       "datareporting.policy.dataSubmissionPolicyNotifiedTime": "1",
-      "browser.aboutwelcome.enabled": false,
-      "browser.aboutwelcome.experimentsGate.enabled": false,
       "xpinstall.enabled": true,
       "xpinstall.whitelist.required": false,
       "browser.tabs.remote.autostart": true,
@@ -358,6 +328,28 @@ EOF
 
 echo "Setting up Autoconfig..."
 mkdir -p "$FIREFOX_DIR/defaults/pref"
+cat <<'EOF' > "$FIREFOX_DIR/defaults/pref/seafari.js"
+// English: Waterfox copies defaults/pref into every new profile, so these
+// values reach profiles created later too, not only the first one.
+// Español: Waterfox copia defaults/pref en cada perfil nuevo, así que estos
+// valores llegan también a los perfiles creados después, no solo al primero.
+pref("browser.aboutwelcome.enabled", false);
+pref("browser.aboutwelcome.experimentsGate.enabled", false);
+pref("startup.homepage_welcome_url", "");
+pref("startup.homepage_welcome_url.additional", "");
+pref("browser.startup.upgradeDialog.enabled", false);
+pref("browser.preonboarding.enabled", false);
+pref("browser.shell.checkDefaultBrowser", false);
+pref("browser.startup.homepage_override.mstone", "ignore");
+pref("waterfox.blocker.allowSearchPartnerAds", false);
+pref("browser.search.separatePrivateDefault", false);
+pref("browser.theme.waterfox.browserStyle", "nova");
+pref("browser.nova.enabled", true);
+pref("browser.theme.waterfox.chromeSheet", 0);
+pref("browser.theme.waterfox.mode", "system");
+pref("browser.theme.waterfox.color", "default");
+pref("waterfox.search.suggestions.useProxy", false);
+EOF
 cat <<EOF > "$FIREFOX_DIR/defaults/pref/autoconfig.js"
 pref("general.config.filename", "seafari.cfg");
 pref("general.config.obscure_value", 0);
@@ -400,6 +392,470 @@ function log(msg) {
 var SEAFARI_VERSION = "$VERSION";
 
 log("Seafari Autoconfig initialization started (version " + SEAFARI_VERSION + ")");
+
+// English: Copy the Seafari theme into this profile. Waterfox copies
+// defaults/profile only when it creates a profile, so existing profiles and
+// profiles created before an update need this refresh. The version marker
+// avoids copying the theme on every start.
+// Español: Copiar el tema de Seafari a este perfil. Waterfox copia
+// defaults/profile solo al crear un perfil, así que los perfiles existentes y
+// los creados antes de una actualización necesitan este refresco. El marcador
+// de versión evita copiar el tema en cada arranque.
+try {
+  var themeSrc = Components.classes["@mozilla.org/file/directory_service;1"]
+                           .getService(Components.interfaces.nsIProperties)
+                           .get("GreD", Components.interfaces.nsIFile);
+  themeSrc.append("seafari-theme");
+  var profDir = Components.classes["@mozilla.org/file/directory_service;1"]
+                          .getService(Components.interfaces.nsIProperties)
+                          .get("ProfD", Components.interfaces.nsIFile);
+  var themeChrome = profDir.clone();
+  themeChrome.append("chrome");
+  var themeMarker = themeChrome.clone();
+  themeMarker.append(".seafari-theme-version");
+  var copyTheme = true;
+  if (themeMarker.exists() && themeMarker.isFile()) {
+    try {
+      var mis = Components.classes["@mozilla.org/network/file-input-stream;1"]
+                          .createInstance(Components.interfaces.nsIFileInputStream);
+      mis.init(themeMarker, 0x01, 0, 0);
+      var msstream = Components.classes["@mozilla.org/scriptableinputstream;1"]
+                               .createInstance(Components.interfaces.nsIScriptableInputStream);
+      msstream.init(mis);
+      var markerVersion = msstream.read(msstream.available()).trim();
+      msstream.close();
+      mis.close();
+      copyTheme = (markerVersion !== SEAFARI_VERSION);
+    } catch(e) { copyTheme = true; }
+  }
+  if (themeSrc.exists() && copyTheme) {
+    if (themeChrome.exists()) { themeChrome.remove(true); }
+    themeChrome.create(Components.interfaces.nsIFile.DIRECTORY_TYPE, 0o755);
+    var entries = themeSrc.directoryEntries;
+    while (entries.hasMoreElements()) {
+      var entry = entries.getNext().QueryInterface(Components.interfaces.nsIFile);
+      entry.copyTo(themeChrome, entry.leafName);
+    }
+    var mfos = Components.classes["@mozilla.org/network/file-output-stream;1"]
+                         .createInstance(Components.interfaces.nsIFileOutputStream);
+    mfos.init(themeMarker, 0x02 | 0x08 | 0x20, 438, 0);
+    mfos.write(SEAFARI_VERSION, SEAFARI_VERSION.length);
+    mfos.close();
+    log("Theme copied into profile for " + SEAFARI_VERSION);
+  }
+} catch(e) {
+  log("Theme sync failed: " + e);
+}
+
+// English: Remember which profile was the first one of this installation. A
+// profile created later (from the profile manager) is "additional": it must
+// not offer the old-profile import nor open the version page.
+// Español: Recordar cuál fue el primer perfil de esta instalación. Un perfil
+// creado después (desde el gestor de perfiles) es "adicional": no debe ofrecer
+// importar el perfil antiguo ni abrir la página de versión.
+var seafariIsAdditionalProfile = false;
+try {
+  var firstMarker = profDir.parent.clone();
+  firstMarker.append("seafari-first-profile");
+  if (firstMarker.exists() && firstMarker.isFile()) {
+    var fmis = Components.classes["@mozilla.org/network/file-input-stream;1"]
+                         .createInstance(Components.interfaces.nsIFileInputStream);
+    fmis.init(firstMarker, 0x01, 0, 0);
+    var fmstream = Components.classes["@mozilla.org/scriptableinputstream;1"]
+                             .createInstance(Components.interfaces.nsIScriptableInputStream);
+    fmstream.init(fmis);
+    var firstPath = fmstream.read(fmstream.available()).trim();
+    fmstream.close();
+    fmis.close();
+    // English: A marker that points to a profile that no longer exists is stale
+    // (the profile was deleted): this profile becomes the first one.
+    // Español: Un marcador que apunta a un perfil que ya no existe está
+    // caducado (se borró el perfil): este perfil pasa a ser el primero.
+    var firstDir = null;
+    try {
+      firstDir = Components.classes["@mozilla.org/file/local;1"].createInstance(Components.interfaces.nsIFile);
+      firstDir.initWithPath(firstPath);
+    } catch(e) { firstDir = null; }
+    // English: A stale marker only makes this profile the first one when it is
+    // the only Seafari profile left. If other profiles exist, this one was
+    // created later (the profile manager) and stays "additional"; otherwise a
+    // deleted first profile made every new profile repeat the welcome flow.
+    // Español: Un marcador caducado solo convierte este perfil en el primero si
+    // es el único perfil de Seafari que queda. Si hay otros, este se creó
+    // después (gestor de perfiles) y sigue siendo "adicional"; si no, borrar el
+    // primer perfil hacía que cada perfil nuevo repitiera el flujo de bienvenida.
+    var otherProfiles = 0;
+    try {
+      var sibs = profDir.parent.directoryEntries;
+      while (sibs.hasMoreElements()) {
+        var sib = sibs.getNext().QueryInterface(Components.interfaces.nsIFile);
+        if (sib.path === profDir.path || !sib.isDirectory()) continue;
+        var sibPrefs = sib.clone(); sibPrefs.append("prefs.js");
+        if (sibPrefs.exists()) otherProfiles++;
+      }
+    } catch(e) {}
+    if (firstPath && firstDir && firstDir.exists() && firstPath !== profDir.path) {
+      seafariIsAdditionalProfile = true;
+    } else if (firstPath !== profDir.path && otherProfiles > 0) {
+      seafariIsAdditionalProfile = true;
+    } else if (firstPath !== profDir.path) {
+      var rfos = Components.classes["@mozilla.org/network/file-output-stream;1"]
+                           .createInstance(Components.interfaces.nsIFileOutputStream);
+      rfos.init(firstMarker, 0x02 | 0x08 | 0x20, 438, 0);
+      rfos.write(profDir.path, profDir.path.length);
+      rfos.close();
+    }
+  } else {
+    var fmfos = Components.classes["@mozilla.org/network/file-output-stream;1"]
+                          .createInstance(Components.interfaces.nsIFileOutputStream);
+    fmfos.init(firstMarker, 0x02 | 0x08 | 0x20, 438, 0);
+    fmfos.write(profDir.path, profDir.path.length);
+    fmfos.close();
+  }
+} catch(e) {
+  log("First profile marker failed: " + e);
+}
+log("Additional profile: " + seafariIsAdditionalProfile);
+
+// English: On the first start, offer to bring the previous Seafari profile
+// over. The answer is asked once and the old profile is never deleted.
+// Español: En el primer arranque, ofrecer traer el perfil anterior de Seafari.
+// Se pregunta una sola vez y el perfil antiguo nunca se borra.
+try {
+  var migratePrefs = Components.classes["@mozilla.org/preferences-service;1"]
+                               .getService(Components.interfaces.nsIPrefBranch);
+  var legacyDir = null;
+  try {
+    if (Services.appinfo.OS === "WINNT") {
+        // English: The old Windows build kept the profile files directly in
+        // %APPDATA%\Seafari; the new build keeps profiles under
+        // %APPDATA%\Waterfox\Profiles, so the old folder is named explicitly.
+        // Español: La build antigua de Windows guardaba los archivos del perfil
+        // directamente en %APPDATA%\Seafari; la nueva los guarda en
+        // %APPDATA%\Waterfox\Profiles, así que se nombra la carpeta antigua.
+        legacyDir = Components.classes["@mozilla.org/file/directory_service;1"]
+                              .getService(Components.interfaces.nsIProperties)
+                              .get("AppData", Components.interfaces.nsIFile);
+        legacyDir.append("Seafari");
+      } else {
+        legacyDir = Components.classes["@mozilla.org/file/directory_service;1"]
+                              .getService(Components.interfaces.nsIProperties)
+                              .get("Home", Components.interfaces.nsIFile);
+      legacyDir.append(".mozilla");
+      legacyDir.append("seafari-profile");
+    }
+  } catch(e) { legacyDir = null; }
+  var legacyMarker = null;
+  if (legacyDir) { legacyMarker = legacyDir.clone(); legacyMarker.append("prefs.js"); }
+  var legacyValid = !!(legacyDir && legacyMarker.exists() && legacyDir.path !== profDir.path);
+
+  // English: The copy runs at startup, before the profile databases open, so
+  // places.sqlite, cookies.sqlite and logins.json are not locked. The prompt
+  // only records the answer; the next start does the work.
+  // Español: La copia se hace al arrancar, antes de abrir las bases de datos
+  // del perfil, para que places.sqlite, cookies.sqlite y logins.json no estén
+  // bloqueadas. El aviso solo guarda la respuesta; el siguiente arranque copia.
+  var seafariMigrateCopy = function() {
+    // English: Copy the whole old profile (bookmarks, history, cookies,
+    // passwords, extensions) except settings and caches, so the new profile
+    // keeps Seafari's own prefs and theme.
+    // Español: Copiar el perfil antiguo entero (marcadores, historial, cookies,
+    // contraseñas, extensiones) salvo ajustes y cachés, para que el perfil
+    // nuevo conserve las prefs y el tema de Seafari.
+    var skipNames = ["prefs.js", "user.js", "chrome", "compatibility.ini",
+                     "cache2", "startupCache", "shader-cache", "crashes",
+                     "datareporting", "sessionstore-backups", "lock",
+                     ".parentlock", "parent.lock", "seafari-first-profile",
+                     "Profiles", "Profile Groups", "profiles.ini", "installs.ini",
+                     "seafari-first-run.done"];
+    var copied = 0;
+    try {
+      var entries = legacyDir.directoryEntries;
+      while (entries.hasMoreElements()) {
+        var src = entries.getNext().QueryInterface(Components.interfaces.nsIFile);
+        if (skipNames.indexOf(src.leafName) !== -1) { continue; }
+        // English: The old profile-group database belongs to the old profile.
+        // Español: La base de datos del grupo de perfiles antiguo es del perfil antiguo.
+        if (/^[0-9a-f]{8}\.sqlite/.test(src.leafName)) { continue; }
+        try {
+          var dst = profDir.clone(); dst.append(src.leafName);
+          if (dst.exists()) { dst.remove(true); }
+          src.copyTo(profDir, src.leafName);
+          copied++;
+        } catch(e) { log("Migration skipped " + src.leafName + ": " + e); }
+      }
+    } catch(e) { log("Migration listing failed: " + e); }
+    log("Migrated " + copied + " item(s) from " + legacyDir.path);
+    return copied;
+  };
+
+  var migratePending = false;
+  try { migratePending = migratePrefs.getBoolPref("seafari.migrate.pending", false); } catch(e) {}
+  if (migratePending && legacyValid) {
+    seafariMigrateCopy();
+    try { migratePrefs.setBoolPref("seafari.migrate.pending", false); } catch(e) {}
+  } else if (migratePending) {
+    try { migratePrefs.setBoolPref("seafari.migrate.pending", false); } catch(e) {}
+  }
+
+  var migrateAsked = false;
+  try { migrateAsked = migratePrefs.getBoolPref("seafari.migrate.asked"); } catch(e) {}
+  if (!migrateAsked) {
+    if (legacyValid && !seafariIsAdditionalProfile) {
+      var migrateObserver = {
+        observe: function() {
+          try {
+            Services.obs.removeObserver(migrateObserver, "sessionstore-windows-restored");
+            var choice = Services.prompt.confirm(
+              null,
+              "Seafari",
+              "Seafari found the profile of the previous version:\n\n" + legacyDir.path +
+              "\n\nCopy its bookmarks, history, cookies and passwords into this profile?\n" +
+              "The old profile is kept untouched."
+            );
+            if (choice) {
+              // English: Do the copy on the next start, when the databases are
+              // closed. Until then nothing in the old profile is touched.
+              // Español: Hacer la copia en el siguiente arranque, con las bases
+              // de datos cerradas. Hasta entonces no se toca el perfil antiguo.
+              try { migratePrefs.setBoolPref("seafari.migrate.pending", true); } catch(e) {}
+              try {
+                Services.prompt.alert(null, "Seafari",
+                  "Your data will be copied at the next start.\nRestart Seafari to finish.\n\nThe old profile was kept at:\n" + legacyDir.path);
+              } catch(e) {}
+            }
+          } catch(e) { log("Migration prompt failed: " + e); }
+          try { migratePrefs.setBoolPref("seafari.migrate.asked", true); } catch(e) {}
+        }
+      };
+      Services.obs.addObserver(migrateObserver, "sessionstore-windows-restored", false);
+    } else {
+      migratePrefs.setBoolPref("seafari.migrate.asked", true);
+    }
+  }
+} catch(e) {
+  log("Profile migration setup failed: " + e);
+}
+
+// English: The new tab page reads Waterfox's own global blocker counters. The
+// browser keeps them in the pref waterfox.blocker.globalStats, so there is no
+// observer to wire and nothing leaves the profile.
+// Español: La nueva pestaña lee los contadores globales del bloqueador de
+// Waterfox. El navegador los guarda en la pref waterfox.blocker.globalStats,
+// así que no hay observador que conectar y nada sale del perfil.
+// English: Apply the first-run choices (language and search engine) sent by
+// welcome.html. Called from a listener attached to the page itself, because
+// content events do not always reach the chrome window.
+// Español: Aplicar las decisiones del primer arranque (idioma y buscador) que
+// envía welcome.html. Se llama desde un escuchador puesto en la propia página,
+// porque los eventos del contenido no siempre llegan a la ventana del chrome.
+var applySeafariSetup = function(raw) {
+  try {
+    var setupData = raw ? JSON.parse(String(raw)) : {};
+    var setupPrefs = Components.classes["@mozilla.org/preferences-service;1"]
+                                .getService(Components.interfaces.nsIPrefBranch);
+    var setupLang = setupData.lang ? String(setupData.lang) : "";
+    if (setupLang) {
+      var baseLang = setupLang.split("-")[0];
+      try { setupPrefs.setCharPref("intl.locale.requested", setupLang); } catch(e) {}
+      var acceptList = setupLang + "," + baseLang + ",en-US,en";
+      var acceptSeen = {};
+      var acceptClean = acceptList.split(",").filter(function(tag) {
+        if (!tag || acceptSeen[tag]) { return false; }
+        acceptSeen[tag] = true;
+        return true;
+      }).join(",");
+      try { setupPrefs.setCharPref("intl.accept_languages", acceptClean); } catch(e) {}
+    } else {
+      try { setupPrefs.setCharPref("intl.locale.requested", ""); } catch(e) {}
+      try { setupPrefs.setCharPref("intl.accept_languages", "en-US,en"); } catch(e) {}
+    }
+    var setupEngineName = setupData.engine ? String(setupData.engine) : "";
+    var searchService = null;
+    try {
+      var browserWin = Components.classes["@mozilla.org/appshell/window-mediator;1"]
+                                 .getService(Components.interfaces.nsIWindowMediator)
+                                 .getMostRecentWindow("navigator:browser");
+      log("Search window: " + (browserWin ? "found" : "missing"));
+      if (browserWin && browserWin.Services) {
+        log("Window Services.search: " + typeof browserWin.Services.search);
+        if (browserWin.Services.search) {
+          searchService = browserWin.Services.search;
+        }
+      }
+    } catch(e) { log("Search service via window failed: " + e); }
+    if (!searchService) {
+      try {
+        searchService = ChromeUtils.importESModule("moz-src:///toolkit/components/search/SearchService.sys.mjs").SearchService;
+      } catch(e) { log("Search service import failed: " + e); }
+    }
+    if (!searchService) {
+      try {
+        searchService = Components.classes["@mozilla.org/search/search-service;1"]
+                                  .getService(Components.interfaces.nsISearchService);
+      } catch(e) { log("Search service XPCOM failed: " + e); }
+    }
+    var applySetupEngine = function(engine) {
+      if (!engine || !searchService) { return; }
+      var done = function() {
+        try { setupPrefs.setCharPref("browser.search.defaultenginename", setupEngineName); } catch(e) {}
+        // English: The address bar placeholder is cached in these prefs and only
+        // refreshes later, so update them and every open window now.
+        // Español: El texto de la barra de direcciones se guarda en estas prefs
+        // y solo se refresca más tarde, así que se actualizan ahora, junto con
+        // las ventanas abiertas.
+        try { setupPrefs.setCharPref("browser.urlbar.placeholderName", setupEngineName); } catch(e) {}
+        try { setupPrefs.setCharPref("browser.urlbar.placeholderName.private", setupEngineName); } catch(e) {}
+        try { setupPrefs.setBoolPref("browser.search.separatePrivateDefault", false); } catch(e) {}
+        try {
+          var phWins = Services.wm.getEnumerator("navigator:browser");
+          while (phWins.hasMoreElements()) {
+            var phWin = phWins.getNext();
+            try { phWin.gURLBar._updatePlaceholderFromDefaultEngine(); } catch(e) {}
+          }
+        } catch(e) { log("Placeholder refresh failed: " + e); }
+        try { log("Default engine is now: " + (searchService.defaultEngine && searchService.defaultEngine.name)); } catch(e) {}
+      };
+      try {
+        var pending = searchService.setDefault(engine, 0);
+        if (pending && pending.then) {
+          pending.then(done).catch(function(e) { log("setDefault failed: " + e); });
+        } else {
+          done();
+        }
+      } catch(e) {
+        try { searchService.defaultEngine = engine; } catch(e2) { log("setDefault threw: " + e); }
+        done();
+      }
+    };
+    if (setupEngineName) {
+      try {
+        var foundEngine = searchService.getEngineByName(setupEngineName);
+        if (foundEngine && typeof foundEngine.then === "function") {
+          foundEngine.then(applySetupEngine);
+        } else {
+          applySetupEngine(foundEngine);
+        }
+      } catch(e) {
+        log("Search engine lookup failed: " + e);
+      }
+    }
+    setupPrefs.setBoolPref("seafari.setup.done", true);
+    setupPrefs.setBoolPref("seafari.setup.completed", true);
+    log("Setup saved: lang=" + setupLang + " engine=" + setupEngineName);
+  } catch(e) {
+    log("applySeafariSetup error: " + e);
+  }
+};
+
+var readGlobalBlockerStats = function() {
+  var result = { totalBlocked: 0, bytesSaved: 0 };
+  var liveTotal = 0;
+  var prefTotal = 0;
+  // English: Live counters from the blocker service (in memory).
+  // Español: Contadores en vivo del servicio del bloqueador (en memoria).
+  try {
+    var blockerModule = ChromeUtils.importESModule("resource:///modules/WaterfoxBlockerService.sys.mjs");
+    var live = blockerModule.WaterfoxBlockerService.getGlobalStats();
+    if (live) {
+      liveTotal = Math.max(0, Number(live.totalBlocked) || 0);
+      result.bytesSaved = Math.max(0, Number(live.bytesSaved) || 0);
+    }
+  } catch(e) {
+    if (!readGlobalBlockerStats._warned) { readGlobalBlockerStats._warned = true; log("Blocker stats: live read failed: " + e); }
+  }
+  try {
+    var raw = Services.prefs.getStringPref("waterfox.blocker.globalStats", "");
+    if (raw) {
+      prefTotal = Math.max(0, Number(JSON.parse(raw).totalBlocked) || 0);
+    }
+  } catch(e) {}
+  // English: Waterfox may start a session with its counter at zero, so keep the
+  // highest total seen and never show less than that.
+  // Español: Waterfox puede empezar una sesión con el contador a cero, así que se
+  // guarda el total más alto visto y nunca se muestra menos.
+  var kept = 0;
+  try { kept = Services.prefs.getIntPref("seafari.blocker.total", 0); } catch(e) {}
+  var total = Math.max(liveTotal, prefTotal, kept);
+  if (total > kept) {
+    try { Services.prefs.setIntPref("seafari.blocker.total", total); } catch(e) {}
+  }
+  if (!readGlobalBlockerStats._logged) {
+    readGlobalBlockerStats._logged = true;
+    log("Blocker stats: live=" + liveTotal + " pref=" + prefTotal + " kept=" + kept);
+  }
+  result.totalBlocked = total;
+  if (!result.bytesSaved || liveTotal !== total) { result.bytesSaved = total * 12 * 1024; }
+  return result;
+};
+
+// English: The feeds the user subscribed to in Waterfox's Feeds reader. The new
+// tab shows news from them and Seafari adds none of its own.
+// Español: Los feeds a los que el usuario se suscribió en el lector de Feeds de
+// Waterfox. La nueva pestaña muestra noticias de ellos y Seafari no añade ninguno.
+// English: Private windows search with the engine the user chose for normal
+// windows, not a separate one. Applied once, so the user can still turn the
+// separate private engine back on in Settings.
+// Español: Las ventanas privadas buscan con el motor que el usuario eligió para
+// las normales, no con uno aparte. Se aplica una vez, así el usuario puede volver
+// a activar el motor privado separado desde Ajustes.
+try {
+  if (!Services.prefs.getBoolPref("seafari.private.search.unified", false)) {
+    Services.prefs.setBoolPref("browser.search.separatePrivateDefault", false);
+    Services.prefs.setBoolPref("seafari.private.search.unified", true);
+  }
+} catch(e) {}
+
+var seafariStatsListenerAdded = false;
+  var seafariStatsRequests = 0;
+var seafariFeedsInit = false;
+var readUserFeeds = function() {
+  var list = [];
+  // English: LiveBookmarks only answers after init() finishes, and nothing starts
+  // it until the Feeds sidebar opens. Start it here and, meanwhile, read the
+  // subscriptions file of the profile directly.
+  // Español: LiveBookmarks solo responde cuando init() termina y nada lo arranca
+  // hasta abrir el panel de Feeds. Se arranca aquí y, mientras, se lee directamente
+  // el fichero de suscripciones del perfil.
+  try {
+    var lb = ChromeUtils.importESModule("resource:///modules/LiveBookmarks.sys.mjs").LiveBookmarks;
+    if (!seafariFeedsInit) {
+      seafariFeedsInit = true;
+      try { lb.init().catch(function(e) { log("Feeds: init failed: " + e); }); } catch(e) {}
+    }
+    list = lb.list().map(function(sub) {
+      return { title: String(sub.title || ""), url: String(sub.feedURL || "") };
+    });
+  } catch(e) {
+    try {
+      var file = Services.dirsvc.get("ProfD", Components.interfaces.nsIFile);
+      file.append("waterfox-live-bookmarks.json");
+      if (file.exists()) {
+        var fis = Components.classes["@mozilla.org/network/file-input-stream;1"]
+          .createInstance(Components.interfaces.nsIFileInputStream);
+        fis.init(file, 0x01, 0, 0);
+        var cis = Components.classes["@mozilla.org/intl/converter-input-stream;1"]
+          .createInstance(Components.interfaces.nsIConverterInputStream);
+        cis.init(fis, "UTF-8", 0, 0);
+        var text = "", chunk = {};
+        while (cis.readString(65536, chunk) != 0) { text += chunk.value; }
+        cis.close();
+        var data = JSON.parse(text);
+        list = (data.subscriptions || []).map(function(sub) {
+          return { title: String(sub.title || ""), url: String(sub.feedURL || "") };
+        });
+      }
+    } catch(err) {
+      log("Feeds: could not read subscriptions: " + err);
+    }
+  }
+  list = list.filter(function(f) { return /^https?:\/\//i.test(f.url); });
+  if (readUserFeeds._last !== list.length) {
+    readUserFeeds._last = list.length;
+    log("Feeds: " + list.length + " subscription(s) for the new tab");
+  }
+  return list;
+};
 
 try {
   // Set custom new tab page to chrome/newtab.html inside user profile
@@ -451,7 +907,31 @@ try {
                                .getService(Components.interfaces.nsIPrefBranch);
   var welcomeSeen = "";
   try { welcomeSeen = welcomePrefs.getCharPref("seafari.welcome.version"); } catch(e) {}
-  if (welcomeSeen !== SEAFARI_VERSION) {
+  // English: "completed" is the key of the language and search engine setup.
+  // The old "done" key was also set by builds that skipped the setup by
+  // mistake, so it is no longer trusted.
+  // Español: "completed" es la clave del asistente de idioma y buscador. La
+  // clave antigua "done" también la dejaban puesta builds que se saltaban el
+  // asistente por error, así que ya no se fía de ella.
+  var setupDone = false;
+  try { setupDone = welcomePrefs.getBoolPref("seafari.setup.completed"); } catch(e) {}
+  // English: The page opens once per version. The first-run setup questions
+  // only appear on a truly new profile, never again on later starts.
+  // Español: La página se abre una vez por versión. Las preguntas del primer
+  // arranque solo salen en un perfil nuevo, nunca en arranques posteriores.
+  // English: Additional profiles never open the version page; the profile
+  // manager has its own page for them.
+  // Español: Los perfiles adicionales nunca abren la página de versión; el
+  // gestor de perfiles ya tiene su propia página.
+  if (seafariIsAdditionalProfile) {
+    try { welcomePrefs.setCharPref("seafari.welcome.version", SEAFARI_VERSION); } catch(e) {}
+    try { welcomePrefs.setBoolPref("seafari.setup.completed", true); } catch(e) {}
+  } else if (welcomeSeen !== SEAFARI_VERSION) {
+    // English: The version page has no setup dialog any more: the search engine
+    // is asked on the new profile page and the language follows the system.
+    // Español: La página de versión ya no tiene diálogo de configuración: el
+    // buscador se pregunta en la página de perfil nuevo y el idioma sigue al sistema.
+    try { welcomePrefs.setBoolPref("seafari.setup.completed", true); } catch(e) {}
     var welcomeFile = Components.classes["@mozilla.org/file/directory_service;1"]
                                 .getService(Components.interfaces.nsIProperties)
                                 .get("ProfD", Components.interfaces.nsIFile);
@@ -547,8 +1027,8 @@ try {
   pref("browser.search.suggest.enabled", true);
   pref("browser.urlbar.suggest.searches", true);
   pref("browser.urlbar.showSearchSuggestionsFirst", true);
-  pref("browser.search.defaultEngine.US", "Google");
-  pref("browser.search.order.1", "Google");
+  pref("browser.search.defaultEngine.US", "Startpage");
+  pref("browser.search.order.1", "Startpage");
   pref("browser.fixup.alternate.enabled", false);
   pref("browser.urlbar.dnsResolveSingleWordsAfterSearch", 0);
   pref("widget.gtk.global-menu.enabled", true);
@@ -615,69 +1095,15 @@ try {
 
   // log is defined globally at the top level
 
-  function getUBlockStats() {
-    var totalBlocked = 0;
-    try {
-      var { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
-      var extension = ExtensionParent.GlobalManager.getExtension("uBlock0@raymondhill.net");
-      if (!extension) {
-        log("uBlock Origin extension NOT found");
-        return 0;
-      }
-      log("uBlock found, uuid=" + extension.uuid);
+  // English: Privacy counters come from Waterfox's own global blocker stats.
+  // Español: Los contadores de privacidad salen de las estadísticas globales
+  // del bloqueador propio de Waterfox.
+  function getBlockerStats() {
+    return readGlobalBlockerStats().totalBlocked;
+  }
 
-      function extractCount(ub) {
-        if (!ub) return 0;
-        if (ub.stats && typeof ub.stats.blocked === "number") return ub.stats.blocked;
-        if (ub.localSettings && typeof ub.localSettings.blockedRequestCount === "number") return ub.localSettings.blockedRequestCount;
-        if (typeof ub.blockedRequestCount === "number") return ub.blockedRequestCount;
-        return 0;
-      }
-
-      // Method 1: backgroundContext (Firefox 109+)
-      var bgCtx = extension.backgroundContext;
-      if (bgCtx && bgCtx.contentWindow) {
-        var w = bgCtx.contentWindow;
-        var ub = w.µBlock || w.uBlock0 || w.uBlock;
-        if (ub) {
-          totalBlocked = extractCount(ub);
-          if (totalBlocked > 0) return totalBlocked;
-        }
-        if (w.wrappedJSObject) {
-          var wjs = w.wrappedJSObject;
-          var ubw = wjs.µBlock || wjs.uBlock0 || wjs.uBlock;
-          if (ubw) {
-            totalBlocked = extractCount(ubw);
-            if (totalBlocked > 0) return totalBlocked;
-          }
-        }
-      }
-
-      // Method 2: iterate extension.views Set
-      if (extension.views && extension.views.size > 0) {
-        for (var view of extension.views) {
-          if (view.viewType === "background" && view.contentWindow) {
-            var bgWin = view.contentWindow;
-            var ub2 = bgWin.µBlock || bgWin.uBlock0 || bgWin.uBlock;
-            if (ub2) {
-              totalBlocked = extractCount(ub2);
-              if (totalBlocked > 0) return totalBlocked;
-            }
-            if (bgWin.wrappedJSObject) {
-              var w2 = bgWin.wrappedJSObject;
-              var ub3 = w2.µBlock || w2.uBlock0 || w2.uBlock;
-              if (ub3) {
-                totalBlocked = extractCount(ub3);
-                if (totalBlocked > 0) return totalBlocked;
-              }
-            }
-          }
-        }
-      }
-    } catch(uErr) {
-      log("getUBlockStats error: " + uErr);
-    }
-    return totalBlocked;
+  function getBlockerBytesSaved() {
+    return readGlobalBlockerStats().bytesSaved;
   }
 
   // ---- User state bridge (newtab <-> profile JSON) ----------------------
@@ -745,17 +1171,11 @@ try {
       }
       var historyData = getHistory();
       log("Successfully retrieved history items count: " + historyData.length);
-      var totalBlocked = getUBlockStats();
+      var totalBlocked = getBlockerStats();
 
       var privacyData = {
         totalBlocked: totalBlocked,
-        ratio: totalBlocked > 0 ? "86%" : "0%",
-        topDomains: [
-          { domain: "google-analytics.com", count: Math.round(totalBlocked * 0.4) },
-          { domain: "doubleclick.net", count: Math.round(totalBlocked * 0.3) },
-          { domain: "facebook.com", count: Math.round(totalBlocked * 0.2) },
-          { domain: "adnxs.com", count: Math.round(totalBlocked * 0.1) }
-        ]
+        bytesSaved: getBlockerBytesSaved()
       };
 
       var userState = readUserState();
@@ -934,8 +1354,68 @@ try {
     percent: 0,
     startedAt: 0,
     autoTried: false,
-    snapshot: null
+    snapshot: null,
+    // English: "all" routes the whole browser (the button); "private" routes
+    // only private windows, through a proxy filter, and stops with the last one.
+    // Español: "all" enruta todo el navegador (el botón); "private" enruta solo
+    // las ventanas privadas, con un filtro de proxy, y se detiene con la última.
+    mode: "all",
+    filter: null,
+    // English: SOCKS port of the running daemon. It is picked free at every
+    // start, so a tor left over by another session can never block us.
+    // Español: Puerto SOCKS del daemon en marcha. Se elige libre en cada
+    // arranque, así un tor que dejó otra sesión nunca nos bloquea.
+    port: 9250
   };
+
+  function torPickPort() {
+    try {
+      var ss = Components.classes["@mozilla.org/network/server-socket;1"]
+        .createInstance(Components.interfaces.nsIServerSocket);
+      ss.init(-1, true, -1);
+      var port = ss.port;
+      ss.close();
+      if (port > 0) return port;
+    } catch(e) {
+      log("Tor: could not pick a free port: " + e);
+    }
+    return 9250;
+  }
+
+  function torPrivateFilter(on) {
+    try {
+      var pps = Components.classes["@mozilla.org/network/protocol-proxy-service;1"]
+        .getService(Components.interfaces.nsIProtocolProxyService);
+      if (on && !seafariTor.filter) {
+        seafariTor.filter = {
+          applyFilter: function(channel, defaultInfo, callback) {
+            try {
+              var isPrivate = false;
+              try {
+                isPrivate = channel.QueryInterface(Components.interfaces.nsIPrivateBrowsingChannel).isChannelPrivate;
+              } catch(e) {}
+              if (!isPrivate && channel.loadInfo && channel.loadInfo.originAttributes) {
+                isPrivate = channel.loadInfo.originAttributes.privateBrowsingId > 0;
+              }
+              var host = "";
+              try { host = channel.URI.host; } catch(e) {}
+              if (isPrivate && host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+                callback.onProxyFilterResult(pps.newProxyInfo("socks", "127.0.0.1", seafariTor.port, "", "", 1, 30, null));
+                return;
+              }
+            } catch(e) {}
+            callback.onProxyFilterResult(defaultInfo);
+          }
+        };
+        pps.registerChannelFilter(seafariTor.filter, 0);
+      } else if (!on && seafariTor.filter) {
+        pps.unregisterChannelFilter(seafariTor.filter);
+        seafariTor.filter = null;
+      }
+    } catch(e) {
+      log("Tor: private proxy filter failed: " + e);
+    }
+  }
 
   function torPaths() {
     var dir = Services.dirsvc.get("XREExeF", Components.interfaces.nsIFile).parent;
@@ -1011,7 +1491,7 @@ try {
         }
         Services.prefs.setIntPref("network.proxy.type", 1);
         Services.prefs.setStringPref("network.proxy.socks", "127.0.0.1");
-        Services.prefs.setIntPref("network.proxy.socks_port", 9250);
+        Services.prefs.setIntPref("network.proxy.socks_port", seafariTor.port);
         Services.prefs.setIntPref("network.proxy.socks_version", 5);
         Services.prefs.setBoolPref("network.proxy.socks_remote_dns", true);
         Services.prefs.setBoolPref("network.proxy.failover_direct", false);
@@ -1054,7 +1534,7 @@ try {
     var title = "Tor mode: off. Click to route traffic through Tor.";
     if (!available) title = "Tor is not included in this build.";
     else if (state === "connecting") title = "Tor: connecting… " + seafariTor.percent + "%";
-    else if (state === "on") title = "Tor mode: on (SOCKS 127.0.0.1:9250). Click to turn it off.";
+    else if (state === "on") title = "Tor mode: on (SOCKS 127.0.0.1:" + seafariTor.port + "). Click to turn it off.";
     try {
       var wm = Components.classes["@mozilla.org/appshell/window-mediator;1"]
         .getService(Components.interfaces.nsIWindowMediator);
@@ -1096,14 +1576,29 @@ try {
         var existing = null;
         try { existing = box.getNotificationWithValue("seafari-tor"); } catch(e) {}
         if (!label) {
-          if (existing) { try { box.removeNotification(existing); } catch(e) {} }
+          if (existing) { try { box.removeNotification(existing, true); } catch(e) {} }
           continue;
         }
         if (existing) {
           existing.label = label;
         } else {
           var priority = box[priorityName] || box.PRIORITY_INFO_LOW;
-          var pending = box.appendNotification("seafari-tor", { label: label, priority: priority }, []);
+          // English: When the user closes the bar, remove it at once. The
+          // default slide-away animation can stall and leave an empty strip.
+          // Español: Cuando el usuario cierra la barra, quitarla al instante.
+          // La animación de cierre por defecto puede atascarse y dejar una franja vacía.
+          var closeNow = (function(b) {
+            return function(ev) {
+              if (ev !== "dismissed") return;
+              Services.tm.dispatchToMainThread(function() {
+                try {
+                  var n = b.getNotificationWithValue("seafari-tor");
+                  if (n) b.removeNotification(n, true);
+                } catch(e) {}
+              });
+            };
+          })(box);
+          var pending = box.appendNotification("seafari-tor", { label: label, priority: priority, eventCallback: closeNow }, []);
           if (pending && pending.catch) pending.catch(function() {});
         }
       }
@@ -1122,11 +1617,17 @@ try {
     seafariTor.starting = false;
     seafariTor.connected = true;
     seafariTor.percent = 100;
-    torApplyProxy(true);
-    try { Services.prefs.setBoolPref("seafari.tor.enabled", true); } catch(e) {}
-    log("Tor: connected");
+    if (seafariTor.mode === "private") {
+      torPrivateFilter(true);
+    } else {
+      torApplyProxy(true);
+      try { Services.prefs.setBoolPref("seafari.tor.enabled", true); } catch(e) {}
+    }
+    log("Tor: connected (" + seafariTor.mode + ")");
     torRefreshButtons();
-    torNotifyAll("Tor: connected. Traffic is now routed through the Tor network.", "PRIORITY_INFO_LOW");
+    torNotifyAll(seafariTor.mode === "private"
+      ? "Tor: connected. Private windows are now routed through the Tor network."
+      : "Tor: connected. Traffic is now routed through the Tor network.", "PRIORITY_INFO_LOW");
   }
 
   function torFailed(win, reason, quiet) {
@@ -1136,6 +1637,8 @@ try {
     seafariTor.starting = false;
     seafariTor.connected = false;
     torApplyProxy(false);
+    torPrivateFilter(false);
+    seafariTor.mode = "all";
     try { Services.prefs.setBoolPref("seafari.tor.enabled", false); } catch(e) {}
     log("Tor: failed: " + reason);
     torRefreshButtons();
@@ -1168,12 +1671,16 @@ try {
     // request hits a closed SOCKS port while the circuit is being built.
     // Español: No tocar el proxy hasta que Tor esté listo; si no, cada petición
     // va a un puerto SOCKS cerrado mientras se construye el circuito.
-    try { Services.prefs.setBoolPref("seafari.tor.enabled", true); } catch(e) {}
+    if (seafariTor.mode !== "private") {
+      try { Services.prefs.setBoolPref("seafari.tor.enabled", true); } catch(e) {}
+    }
     torRefreshButtons();
     torNotifyAll("Tor: connecting…", "PRIORITY_INFO_LOW");
 
+    seafariTor.port = torPickPort();
+    log("Tor: using SOCKS port " + seafariTor.port);
     var args = [
-      "--SocksPort", "127.0.0.1:9250",
+      "--SocksPort", "127.0.0.1:" + seafariTor.port,
       "--DataDirectory", torArgPath(p.data.path),
       "--GeoIPFile", torArgPath(p.geoip.path),
       "--GeoIPv6File", torArgPath(p.geoip6.path),
@@ -1230,6 +1737,14 @@ try {
     var p = torPaths();
     var text = torReadLog(p.log.path);
     if (text === null) {
+      // English: No log and the process is gone: it died at startup.
+      // Español: Sin log y con el proceso muerto: murió al arrancar.
+      try {
+        if (seafariTor.proc && Date.now() - seafariTor.startedAt > 4000 && !seafariTor.proc.isRunning) {
+          torFailed(win, "The Tor daemon stopped right after starting.", quiet);
+          return;
+        }
+      } catch(e) {}
       if (Date.now() - seafariTor.startedAt > 180000) {
         torFailed(win, "Tor did not produce a log; the daemon may not have started.", quiet);
       }
@@ -1245,10 +1760,8 @@ try {
       }
     }
     if (/Bootstrapped 100%/.test(text)) { torConnected(); return; }
-    if (/Address already in use|Could not bind/.test(text)) {
-      // English: A previous Seafari left tor running; reuse that proxy.
-      // Español: Un Seafari anterior dejó tor en marcha; reutilizar el proxy.
-      torConnected();
+    if (/Could not bind/.test(text)) {
+      torFailed(win, "Tor could not open its local port.", quiet);
       return;
     }
     if (Date.now() - seafariTor.startedAt > 180000) {
@@ -1265,10 +1778,47 @@ try {
     seafariTor.starting = false;
     seafariTor.connected = false;
     torApplyProxy(false);
+    torPrivateFilter(false);
+    seafariTor.mode = "all";
     try { Services.prefs.setBoolPref("seafari.tor.enabled", false); } catch(e) {}
     log("Tor: disconnected");
     torNotifyAll("", "PRIORITY_INFO_LOW");
     torRefreshButtons();
+  }
+
+  // English: A private window turns Tor on for private traffic only (unless the
+  // user switched that off with seafari.tor.privateDefault). It stops when the
+  // last private window closes.
+  // Español: Una ventana privada activa Tor solo para el tráfico privado (salvo
+  // que el usuario lo apague con seafari.tor.privateDefault). Se detiene al
+  // cerrar la última ventana privada.
+  function torPrivateWindowReady(win) {
+    try {
+      var { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+      if (!PrivateBrowsingUtils.isWindowPrivate(win)) return;
+      if (win._seafariTorPrivate) return;
+      win._seafariTorPrivate = true;
+      win.addEventListener("unload", function() {
+        Services.tm.dispatchToMainThread(function() {
+          try {
+            if (seafariTor.mode !== "private") return;
+            var left = 0;
+            var e = Services.wm.getEnumerator("navigator:browser");
+            while (e.hasMoreElements()) {
+              var w = e.getNext();
+              if (w !== win && !w.closed && PrivateBrowsingUtils.isWindowPrivate(w)) left++;
+            }
+            if (!left) torStop();
+          } catch(err) {}
+        });
+      });
+      if (!Services.prefs.getBoolPref("seafari.tor.privateDefault", true)) return;
+      if (!torAvailable() || seafariTor.starting || seafariTor.connected) return;
+      seafariTor.mode = "private";
+      torStart(win, true);
+    } catch(e) {
+      log("Tor: private window hook failed: " + e);
+    }
   }
 
   function torToggle(win) {
@@ -1307,6 +1857,245 @@ try {
     }, "quit-application", false);
   } catch(e) {}
 
+  // English: With more than one profile, a button with the avatar of the
+  // current profile (the icon and colours chosen in Waterfox) is the first one
+  // of the extensions pill. Its name is the tooltip; a click opens the profile
+  // manager.
+  // Español: Con más de un perfil, un botón con el avatar del perfil actual (el
+  // icono y los colores elegidos en Waterfox) es el primero de la píldora de
+  // extensiones. Su nombre es el tooltip; un clic abre el gestor de perfiles.
+  function showProfileBadge(win) {
+    try {
+      var doc = win.document;
+      var navBar = doc.getElementById("nav-bar");
+      if (!navBar) return;
+      var btn = doc.getElementById("seafari-profile-button");
+      if (!btn) {
+        btn = doc.createXULElement("toolbarbutton");
+        btn.setAttribute("id", "seafari-profile-button");
+        btn.setAttribute("class", "toolbarbutton-1 chromeclass-toolbar-additional");
+        btn.style.setProperty("display", "none", "important");
+        btn.addEventListener("click", function(e) {
+          e.preventDefault();
+          e.stopPropagation();
+          try { win.openTrustedLinkIn("about:profilemanager", "tab"); } catch(err) {}
+        }, true);
+        navBar.appendChild(btn);
+      }
+      var sps = ChromeUtils.importESModule("resource:///modules/profiles/SelectableProfileService.sys.mjs").SelectableProfileService;
+      var refresh = function() {
+        Promise.resolve(sps.init ? sps.init() : null).catch(function() {}).then(function() {
+          var current = sps.currentProfile;
+          if (!current) return null;
+          return Promise.resolve(sps.getAllProfiles()).then(function(all) {
+            return Promise.resolve(current.getAvatarURL ? current.getAvatarURL(48) : current.getAvatarPath(48)).then(function(url) {
+              return { current: current, count: all.length, url: url };
+            });
+          });
+        }).then(function(info) {
+          if (!info || info.count < 2) {
+            btn.style.setProperty("display", "none", "important");
+            return;
+          }
+          var theme = info.current.theme || {};
+          btn.setAttribute("image", info.url);
+          btn.setAttribute("tooltiptext", "Profile: " + info.current.name);
+          btn.setAttribute("aria-label", "Profile: " + info.current.name);
+          btn.style.setProperty("--seafari-profile-bg", theme.themeBg || "#3a3a3c");
+          btn.style.setProperty("--seafari-profile-fg", theme.themeFg || "#ffffff");
+          btn.style.removeProperty("display");
+          log("Profile button shown: " + info.current.name);
+        }).catch(function(e) { log("Profile button failed: " + e); });
+      };
+      refresh();
+      if (!win._seafariProfileObserver) {
+        win._seafariProfileObserver = { observe: function() { refresh(); } };
+        Services.obs.addObserver(win._seafariProfileObserver, "sps-profiles-updated");
+        win.addEventListener("unload", function() {
+          try { Services.obs.removeObserver(win._seafariProfileObserver, "sps-profiles-updated"); } catch(e) {}
+        }, { once: true });
+      }
+    } catch(e) {
+      log("Profile button setup failed: " + e);
+    }
+  }
+
+  // English: A fixed profile colour overrides Adaptive Bar Colour, so the
+  // extension is turned off while the profile has a colour of its own and back
+  // on when the profile returns to the system theme. Only an extension that
+  // this code turned off is turned on again.
+  // Español: Un color fijo de perfil anula Adaptive Bar Colour, así que la
+  // extensión se apaga mientras el perfil tenga color propio y se enciende al
+  // volver al tema del sistema. Solo se reactiva una extensión que apagó este código.
+  var seafariAdaptiveWatching = false;
+  var seafariThemeListener = null;
+  function syncAdaptiveBar() {
+    try {
+      var { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+      // English: Ask the add-on manager which theme is active; the pref can lag
+      // behind the moment a theme is enabled.
+      // Español: Preguntar al gestor de extensiones qué tema está activo; la
+      // pref puede ir por detrás del momento en que se activa un tema.
+      Promise.all([
+        AddonManager.getAddonsByTypes(["theme"]),
+        AddonManager.getAddonByID("ATBC@EasonWong")
+      ]).then(function(res) {
+        var themes = res[0] || [];
+        var addon = res[1];
+        var themeId = Services.prefs.getCharPref("extensions.activeThemeID", "default-theme@mozilla.org");
+        themes.forEach(function(t) {
+          if (t.isActive && t.id !== "default-theme@mozilla.org") themeId = t.id;
+        });
+        var wantOff = themeId !== "default-theme@mozilla.org";
+        log("Adaptive sync: theme=" + themeId + " addon=" + (addon ? ("active=" + addon.isActive) : "missing"));
+        if (!addon) return;
+        var weOff = false;
+        try { weOff = Services.prefs.getBoolPref("seafari.atbc.autodisabled", false); } catch(e) {}
+        if (wantOff && addon.isActive) {
+          Services.prefs.setBoolPref("seafari.atbc.autodisabled", true);
+          addon.disable();
+          log("Adaptive Bar Colour off: profile theme " + themeId);
+        } else if (!wantOff && !addon.isActive && weOff) {
+          Services.prefs.setBoolPref("seafari.atbc.autodisabled", false);
+          addon.enable();
+          log("Adaptive Bar Colour on: system theme");
+        }
+      }).catch(function(e) { log("Adaptive sync failed: " + e); });
+    } catch(e) {
+      log("Adaptive sync error: " + e);
+    }
+  }
+  function watchAdaptiveBar(win) {
+    if (win._seafariAdaptivePoll) return;
+    win._seafariAdaptivePoll = true;
+    syncAdaptiveBar();
+    // English: The pref observer does not fire reliably from the autoconfig
+    // sandbox when the profile page switches the theme, so also compare the
+    // theme id every two seconds. It is one pref read, and it only acts when
+    // the id changed.
+    // Español: El observador de la pref no se dispara de forma fiable desde el
+    // sandbox de autoconfig cuando la página de perfil cambia el tema, así que
+    // también se compara el id del tema cada dos segundos. Es una lectura de
+    // pref y solo actúa si el id cambió.
+    try {
+      var lastTheme = Services.prefs.getCharPref("extensions.activeThemeID", "default-theme@mozilla.org");
+      win.setInterval(function() {
+        try {
+          var now = Services.prefs.getCharPref("extensions.activeThemeID", "default-theme@mozilla.org");
+          if (now !== lastTheme) { lastTheme = now; log("Adaptive watch: theme changed to " + now); syncAdaptiveBar(); }
+        } catch(e) {}
+      }, 2000);
+    } catch(e) { log("Adaptive poll failed: " + e); }
+    if (!seafariAdaptiveWatching) {
+      seafariAdaptiveWatching = true;
+      // English: Listen to the add-on manager too: enabling a theme is exactly
+      // the event that matters. The listener is kept in a variable so it is not
+      // collected.
+      // Español: Escuchar también al gestor de extensiones: activar un tema es
+      // justo el evento que importa. El escuchador se guarda en una variable
+      // para que no se recoja.
+      try {
+        var { AddonManager: AM } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+        seafariThemeListener = {
+          onEnabled: function(addon) { if (addon && addon.type === "theme") { log("Adaptive watch: theme enabled " + addon.id); syncAdaptiveBar(); } },
+          onDisabled: function(addon) { if (addon && addon.type === "theme") { syncAdaptiveBar(); } }
+        };
+        AM.addAddonListener(seafariThemeListener);
+      } catch(e) { log("Adaptive listener failed: " + e); }
+      try {
+        Services.prefs.addObserver("extensions.activeThemeID", { observe: function() { syncAdaptiveBar(); } });
+      } catch(e) { log("Adaptive watch failed: " + e); }
+    }
+  }
+
+  // ---- Built-in blocker repair ---------------------------------------------
+  // English: While uBlock Origin was installed next to Waterfox's blocker,
+  // Waterfox switched its own blocker off (waterfox.blocker.enabled=false) and
+  // that stayed in the profile after uBlock was gone, so the shield vanished
+  // from the toolbar. Seafari does not ship uBlock, so once per profile, when
+  // no other ad blocker add-on is enabled, switch the built-in one back on,
+  // show its management UI and put its button back on the toolbar.
+  // Español: Mientras uBlock Origin estaba instalado junto al bloqueador de
+  // Waterfox, Waterfox apagó el suyo (waterfox.blocker.enabled=false) y eso se
+  // quedó en el perfil al desaparecer uBlock, así que el escudo desapareció de
+  // la barra. Seafari no incluye uBlock: una vez por perfil, si no queda otro
+  // bloqueador activo, se reactiva el integrado, se muestra su interfaz y se
+  // devuelve su botón a la barra.
+  var seafariBlockerRepairing = false;
+  function repairBuiltInBlocker() {
+    if (seafariBlockerRepairing) return;
+    try {
+      if (Services.prefs.getBoolPref("seafari.blockerRepair.v3", false)) return;
+      seafariBlockerRepairing = true;
+      var AM = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs").AddonManager;
+      AM.getAddonsByTypes(["extension"]).then(function(addons) {
+        // English: Older Seafari builds bundled uBlock Origin, and importing the
+        // old profile copied it over. Seafari uses Waterfox's own blocker, so
+        // uninstall it once per profile (a later manual reinstall is respected).
+        // Español: Las builds antiguas empaquetaban uBlock Origin y al importar
+        // el perfil viejo se copiaba. Seafari usa el bloqueador de Waterfox, así
+        // que se desinstala una vez por perfil (una reinstalación manual
+        // posterior se respeta).
+        var ubo = addons.filter(function(a) { return a.id === "uBlock0@raymondhill.net"; });
+        var uboOff = ubo.length ? Promise.resolve(ubo[0].uninstall()).then(function() { log("uBlock Origin uninstalled once (old bundled copy)"); }).catch(function(e) { log("uBlock uninstall failed (" + e + "); turning it off instead"); return ubo[0].disable(); }).catch(function() {}) : Promise.resolve();
+        return uboOff.then(function() { return AM.getAddonsByTypes(["extension"]); });
+      }).then(function(addons) {
+        var others = addons.filter(function(a) {
+          return a.isActive && /ublock|adblock|adguard|ghostery|privacy-badger/i.test(a.id + " " + a.name);
+        });
+        if (others.length) {
+          log("Blocker repair skipped: another blocker is enabled (" + others[0].id + ")");
+          seafariBlockerRepairing = false;
+          return;
+        }
+        var wasOn = Services.prefs.getBoolPref("waterfox.blocker.enabled", true);
+        var uiOn = Services.prefs.getBoolPref("waterfox.blocker.ui.enabled", true);
+        Services.prefs.setBoolPref("waterfox.blocker.enabled", true);
+        Services.prefs.setBoolPref("waterfox.blocker.ui.enabled", true);
+        var placed = "n/a";
+        try {
+          var CUI;
+          try { CUI = ChromeUtils.importESModule("moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs").CustomizableUI; }
+          catch(e1) { CUI = ChromeUtils.importESModule("resource:///modules/CustomizableUI.sys.mjs").CustomizableUI; }
+          if (!CUI.getPlacementOfWidget("waterfox-blocker-toolbar-button")) {
+            CUI.addWidgetToArea("waterfox-blocker-toolbar-button", "nav-bar");
+            placed = "re-added";
+          } else {
+            placed = "already placed";
+          }
+        } catch(e2) { placed = "error " + e2; }
+        Services.prefs.setBoolPref("seafari.blockerRepair.v3", true);
+        log("Blocker repair: enabled was " + wasOn + ", ui was " + uiOn + ", button " + placed);
+        seafariBlockerRepairing = false;
+      }).catch(function(e) { seafariBlockerRepairing = false; log("Blocker repair failed: " + e); });
+    } catch(e) { seafariBlockerRepairing = false; log("Blocker repair error: " + e); }
+  }
+
+  // ---- Old-profile launch notice (Windows) -------------------------------
+  // English: A taskbar pin made by an old build starts Seafari with --profile on
+  // the old folder (%APPDATA%\Seafari): no profiles, no new features. Say so.
+  // Español: Un anclaje de la barra hecho por una build antigua arranca Seafari
+  // con --profile sobre la carpeta antigua (%APPDATA%\Seafari): sin perfiles ni
+  // funciones nuevas. Se avisa.
+  var seafariLegacyNoticeShown = false;
+  function showLegacyProfileNotice(win) {
+    try {
+      if (seafariLegacyNoticeShown || Services.appinfo.OS !== "WINNT") return;
+      var oldDir = Services.dirsvc.get("AppData", Components.interfaces.nsIFile);
+      oldDir.append("Seafari");
+      var cur = Services.dirsvc.get("ProfD", Components.interfaces.nsIFile);
+      if (cur.path.toLowerCase() !== oldDir.path.toLowerCase()) return;
+      var box = win.gBrowser && win.gBrowser.getNotificationBox && win.gBrowser.getNotificationBox();
+      if (!box) return;
+      seafariLegacyNoticeShown = true;
+      box.appendNotification("seafari-legacy-profile", {
+        label: "This Seafari icon opens an old profile, without profiles or the new features. Unpin it from the taskbar, then pin Seafari again from the Start menu.",
+        priority: box.PRIORITY_WARNING_HIGH
+      }, []);
+      log("Legacy profile notice shown");
+    } catch(e) { log("Legacy profile notice failed: " + e); }
+  }
+
   function setupUI(window) {
     log("setupUI called for window: " + (window.location ? window.location.href : "no-location"));
     var document = window.document;
@@ -1315,105 +2104,150 @@ try {
 
     applySeafariTaskbarIdentity(window);
     watchWindowControls(window);
+    showProfileBadge(window);
+    watchAdaptiveBar(window);
+    repairBuiltInBlocker();
+    showLegacyProfileNotice(window);
 
-    function relocateUblockBtn(node) {
-      if (!node) return;
-      
-      // Relocate the entire wrapper node to preserve popup functionality
-      var ublockBtn = node;
-      
-      log("Relocating uBlock button wrapper to URL bar: " + ublockBtn.id);
-      
-      var identityBox = document.getElementById("identity-box");
-      var urlbarContainer = identityBox ? identityBox.parentNode : null;
-      if (!urlbarContainer) {
-        urlbarContainer = document.querySelector(".urlbar-input-container") || document.getElementById("urlbar-input-container");
+    // English: Attach the tab progress listener here too: at config time there
+    // may be no browser window yet, so the early enumeration finds nothing.
+    // Español: Adjuntar aquí también el escuchador de progreso: al cargar el
+    // cfg puede no haber ventana todavía y la lista inicial queda vacía.
+    // English: Load the frame script once per window; it pushes the blocker
+    // numbers into the new tab page.
+    // Español: Cargar el frame script una vez por ventana; pasa los números del
+    // bloqueador a la nueva pestaña.
+    if (!window._seafariFrameScriptLoaded) {
+      window._seafariFrameScriptLoaded = true;
+      try {
+        window.Services.mm.loadFrameScript("chrome://browser/content/seafari-content.js", true);
+        log("Privacy frame script loaded");
+      } catch(e) {
+        log("Privacy frame script failed: " + e);
       }
-      if (urlbarContainer && identityBox) {
-        urlbarContainer.insertBefore(ublockBtn, identityBox);
-        
-        // Ensure it is visible
-        ublockBtn.style.removeProperty("display");
-        ublockBtn.removeAttribute("hidden");
-        
-        // Style it inline to fit properly in the URL bar
-        forceStyle(ublockBtn, "display", "-moz-inline-box");
-        forceStyle(ublockBtn, "visibility", "visible");
-        forceStyle(ublockBtn, "margin", "0 4px");
-        forceStyle(ublockBtn, "padding", "0");
-        forceStyle(ublockBtn, "width", "30px");
-        forceStyle(ublockBtn, "height", "30px");
-        forceStyle(ublockBtn, "min-width", "30px");
-        forceStyle(ublockBtn, "min-height", "30px");
-        
-        // Ensure the inner button is also visible and styled
-        var innerBtn = ublockBtn.querySelector("toolbarbutton") || ublockBtn;
-        if (innerBtn !== ublockBtn) {
-          innerBtn.style.removeProperty("display");
-          innerBtn.removeAttribute("hidden");
-          forceStyle(innerBtn, "display", "-moz-box");
-          forceStyle(innerBtn, "visibility", "visible");
-          forceStyle(innerBtn, "width", "30px");
-          forceStyle(innerBtn, "height", "30px");
-          forceStyle(innerBtn, "min-width", "30px");
-          forceStyle(innerBtn, "min-height", "30px");
-        }
-        
-        // Event listeners
-        if (!ublockBtn._seafariListenersAdded) {
-          var dragBtn = innerBtn || ublockBtn;
-          dragBtn.setAttribute("draggable", "true");
-          dragBtn.addEventListener("dragstart", function(event) {
-            if (window.gIdentityHandler && typeof window.gIdentityHandler.onDragStart === "function") {
-              log("Forwarding dragstart from ublockBtn to gIdentityHandler");
-              window.gIdentityHandler.onDragStart(event);
-            }
-          }, true);
-          ublockBtn._seafariListenersAdded = true;
-        }
-        log("uBlock button wrapper successfully moved and configured");
-      }
+
     }
 
-    // Set up a 10s refresh interval to keep extension ublock stats up to date.
-    if (!window._seafariUblockRefreshAdded) {
-      function updateUBlockStatsInExtension() {
+    if (!window._seafariProgressListenerAdded) {
+      window._seafariProgressListenerAdded = true;
+      registerProgressListener(window);
+    }
+
+    // English: Push the Waterfox blocker total to the new tab extension.
+    // Español: Enviar el total del bloqueador de Waterfox a la extensión de la
+    // nueva pestaña.
+    if (!window._seafariPrivacyRefreshAdded) {
+      function updatePrivacyStatsInExtension() {
         try {
-          try {
-            var childIds = Array.from(navBar.children).map(function(c) {
-              return c.tagName + "#" + c.id + " (class: " + c.className + ")";
-            }).join(", ");
-            log("Navbar children: " + childIds);
-          } catch(e) {}
-          var totalBlocked = getUBlockStats();
+          var totalBlocked = getBlockerStats();
           var privacyData = {
             totalBlocked: totalBlocked,
-            ratio: totalBlocked > 0 ? "86%" : "0%",
-            topDomains: [
-              { domain: "google-analytics.com", count: Math.round(totalBlocked * 0.4) },
-              { domain: "doubleclick.net",       count: Math.round(totalBlocked * 0.3) },
-              { domain: "facebook.com",          count: Math.round(totalBlocked * 0.2) },
-              { domain: "adnxs.com",             count: Math.round(totalBlocked * 0.1) }
-            ]
+            bytesSaved: getBlockerBytesSaved(),
+            feeds: readUserFeeds()
           };
-          
+          // English: Keep the numbers ready. The new tab URL is only written
+          // when a tab opens, so the page address matches it and the address
+          // bar stays empty.
+          // Español: Guardar los números. La URL de nueva pestaña se escribe solo
+          // al abrir una pestaña, así la dirección coincide y la barra queda vacía.
+          // English: Keep the numbers ready for the next new tab.
+          // Español: Guardar los números para la próxima pestaña nueva.
+          try {
+            if (resolvedExtNewtabURL) {
+              window._seafariStatsURL = resolvedExtNewtabURL + "?blocked=" + totalBlocked +
+                                        "&saved=" + privacyData.bytesSaved;
+            }
+          } catch(e) {}
+
+          try {
+            var allWins = windowMediator.getEnumerator("navigator:browser");
+            while (allWins.hasMoreElements()) {
+              var statWin = allWins.getNext();
+              if (!statWin.gBrowser) { continue; }
+              for (var statTab of statWin.gBrowser.tabs) {
+                try {
+                  statTab.linkedBrowser.messageManager.sendAsyncMessage("Seafari:PrivacyStats", privacyData);
+                } catch(e) {}
+              }
+            }
+          } catch(e) { log("Privacy broadcast failed: " + e); }
+
+
+
           var { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
           var extension = ExtensionParent.GlobalManager.getExtension("tab-overview@seafari.org");
+          if (!window._seafariPrivacyProbeLogged) {
+            window._seafariPrivacyProbeLogged = true;
+            log("Privacy probe: total=" + totalBlocked + " extension=" + !!extension +
+                " bgContext=" + !!(extension && extension.backgroundContext) +
+                " bgWin=" + !!(extension && extension.backgroundContext && extension.backgroundContext.contentWindow));
+          }
           if (extension && extension.backgroundContext && extension.backgroundContext.contentWindow) {
             var bgWin = extension.backgroundContext.contentWindow;
+            var feedList = JSON.stringify(readUserFeeds());
             if (bgWin.wrappedJSObject) {
-              bgWin.wrappedJSObject.ublockStats = privacyData;
+              bgWin.wrappedJSObject.seafariPrivacyStats = privacyData;
+              bgWin.wrappedJSObject.seafariFeedsJSON = feedList;
             } else {
-              bgWin.ublockStats = privacyData;
+              bgWin.seafariPrivacyStats = privacyData;
+              bgWin.seafariFeedsJSON = feedList;
+            }
+            if (!window._seafariPrivacyLogged) {
+              window._seafariPrivacyLogged = true;
+              log("Privacy stats pushed to background: " + totalBlocked);
             }
           }
-        } catch(e) { log("updateUBlockStatsInExtension error: " + e); }
+        } catch(e) { log("updatePrivacyStatsInExtension error: " + e); }
       }
 
-      window.setInterval(updateUBlockStatsInExtension, 10000);
-      window._seafariUblockRefreshAdded = true;
+      // English: A new tab page asks for the numbers as soon as it loads.
+      // Español: Una nueva pestaña pide los números en cuanto carga.
+      try {
+        if (!seafariStatsListenerAdded) {
+        seafariStatsListenerAdded = true;
+        window.Services.mm.addMessageListener("Seafari:RequestStats", {
+          receiveMessage: function(msg) {
+            try {
+              var reply = {
+                totalBlocked: getBlockerStats(),
+                bytesSaved: getBlockerBytesSaved(),
+                feeds: readUserFeeds()
+              };
+              seafariStatsRequests = (seafariStatsRequests || 0) + 1;
+              if (seafariStatsRequests <= 3) {
+                log("New tab asked for data: blocked=" + reply.totalBlocked + " feeds=" + reply.feeds.length);
+              }
+              msg.target.messageManager.sendAsyncMessage("Seafari:PrivacyStats", reply);
+            } catch(e) { log("Stats reply failed: " + e); }
+          }
+        });
+        }
+      } catch(e) { log("Stats request listener failed: " + e); }
+
+      // English: The new profile page reports the chosen search engine.
+      // Español: La página de perfil nuevo informa del buscador elegido.
+      try {
+        if (!window.Services.mm._seafariEngineListener) {
+          window.Services.mm._seafariEngineListener = true;
+          window.Services.mm.addMessageListener("Seafari:SetEngine", {
+            receiveMessage: function(msg) {
+              try {
+                var engineName = String((msg.data && msg.data.engine) || "");
+                if (!engineName) return;
+                var lang = "";
+                try { lang = Services.prefs.getCharPref("intl.locale.requested", ""); } catch(e) {}
+                log("New profile engine chosen: " + engineName);
+                applySeafariSetup(JSON.stringify({ lang: lang, engine: engineName }));
+              } catch(e) { log("Set engine failed: " + e); }
+            }
+          });
+        }
+      } catch(e) { log("Engine listener failed: " + e); }
+
+      window.setInterval(updatePrivacyStatsInExtension, 10000);
+      window._seafariPrivacyRefreshAdded = true;
       // Initial run after a small delay to let extension load
-      window.setTimeout(updateUBlockStatsInExtension, 2000);
+      window.setTimeout(updatePrivacyStatsInExtension, 2000);
     }
 
     // Load tab-overview temporary addon on window load
@@ -1429,25 +2263,6 @@ try {
             AddonManager = mod.AddonManager;
           } catch(err) {}
         }
-        // Dynamic installation of uBlock Origin
-        try {
-          var file2 = Services.dirsvc.get("GreD", Components.interfaces.nsIFile);
-          file2.append("distribution");
-          file2.append("extensions");
-          file2.append("uBlock0@raymondhill.net.xpi");
-          if (file2.exists() && AddonManager) {
-            AddonManager.installTemporaryAddon(file2).then(function(addon) {
-              log("uBlock Origin temporary addon installed successfully");
-            }).catch(function(e) {
-              log("Error installing uBlock Origin: " + e);
-            });
-          } else {
-            log("uBlock Origin xpi file not found at: " + file2.path);
-          }
-        } catch(e) {
-          log("Error loading uBlock Origin: " + e);
-        }
-
         // Dynamic installation of Adaptive Tab Bar Colour (ATBC)
         try {
           var fileATBC = Services.dirsvc.get("GreD", Components.interfaces.nsIFile);
@@ -1457,6 +2272,11 @@ try {
           if (fileATBC.exists() && AddonManager) {
             AddonManager.installTemporaryAddon(fileATBC).then(function(addon) {
               log("ATBC temporary addon installed successfully");
+              // English: Re-check the profile theme now that the add-on exists;
+              // the first check at window setup runs before it is installed.
+              // Español: Volver a comprobar el tema del perfil ahora que la
+              // extensión existe; la primera comprobación se hace antes de instalarla.
+              try { syncAdaptiveBar(); } catch(e) {}
             }).catch(function(e) {
               log("Error installing ATBC: " + e);
             });
@@ -1507,7 +2327,7 @@ try {
                         var browser = tab.linkedBrowser;
                         if (browser && browser.currentURI) {
                           var spec = browser.currentURI.spec;
-                          if (spec === "about:newtab" || spec === "about:home") {
+                          if (spec === "about:newtab" || spec === "about:home" || /^file:.*\/chrome\/newtab\.html/.test(spec)) {
                             log("Redirecting active tab " + spec + " to " + extNewtabURI);
                             try {
                               var uri = Services.io.newURI(extNewtabURI);
@@ -1607,6 +2427,28 @@ try {
         if (Services.prefs.getBoolPref("seafari.tor.enabled", false)) torStart(window, true);
       } catch(e) {}
     }
+    torPrivateWindowReady(window);
+    // English: Closing any notification bar must give its space back. The slide
+    // away waits for a transition event that can fail to arrive, which leaves an
+    // empty strip, so finish the animation ourselves shortly after it starts.
+    // Español: Cerrar cualquier barra de notificación debe devolver su espacio.
+    // El deslizamiento espera un evento de transición que puede no llegar y deja
+    // una franja vacía, así que se termina la animación poco después de empezar.
+    try {
+      var NB = window.MozElements && window.MozElements.NotificationBox;
+      if (NB && NB.prototype && !NB.prototype._seafariCloseFix) {
+        NB.prototype._seafariCloseFix = true;
+        var origShow = NB.prototype._showNotification;
+        NB.prototype._showNotification = function(aNotification, aSlideIn) {
+          var result = origShow.apply(this, arguments);
+          if (!aSlideIn) {
+            var self = this;
+            window.setTimeout(function() { try { self._finishAnimation(); } catch(e) {} }, 400);
+          }
+          return result;
+        };
+      }
+    } catch(e) { log("Notification close fix failed: " + e); }
     torRefreshButtons();
     if (!seafariTor.loggedAvailability) {
       seafariTor.loggedAvailability = true;
@@ -1763,7 +2605,7 @@ try {
                          "sidebar-button", "developer-button",
                          "fxa-toolbar-button", "fxa-toolbar-menu-button", "fxa-avatar-image",
                          "unified-extensions-button", "seafari-ua-switch-button",
-                         "seafari-tor-button",
+                         "seafari-tor-button", "seafari-profile-button",
                          "customizableui-special-spring1", "customizableui-special-spring2",
                          "vertical-spacer"];
 
@@ -1799,6 +2641,8 @@ try {
     var uaBtnNode = findNode("seafari-ua-switch-button");
     var torBtnNode = findNode("seafari-tor-button");
     var unifiedExtNode = findNode("unified-extensions-button");
+    var profileBtnNode = findNode("seafari-profile-button");
+    if (profileBtnNode) extensionNodes.push(profileBtnNode);
     if (uaBtnNode) extensionNodes.push(uaBtnNode);
     if (torBtnNode) extensionNodes.push(torBtnNode);
     if (unifiedExtNode) extensionNodes.push(unifiedExtNode);
@@ -1869,7 +2713,7 @@ try {
         forceStyle(node, "min-width", "34px");
         forceStyle(node, "min-height", "34px");
         forceStyle(node, "height", "34px");
-        forceStyle(node, "display", "-moz-box");
+        if (node.id !== "seafari-profile-button") forceStyle(node, "display", "-moz-box");
         forceStyle(node, "-moz-box-align", "center");
         forceStyle(node, "-moz-box-pack", "center");
         forceStyle(node, "flex-shrink", "0");
@@ -1916,7 +2760,7 @@ try {
       forceStyle(pillLeft, "-moz-box-flex", "0");
     }
 
-    // MutationObserver to capture dynamically loaded extensions (like uBlock)
+    // MutationObserver to capture dynamically loaded extensions
     try {
       var observer = new window.MutationObserver(function(mutations) {
         mutations.forEach(function(mutation) {
@@ -1935,12 +2779,6 @@ try {
               // This is an extension or custom button!
               log("Dynamic button added to toolbar: " + id + ". Moving to extensions pill...");
               
-              // If this is uBlock, relocate it
-              if (id.indexOf("ublock") !== -1 || id.indexOf("uBlock") !== -1) {
-                relocateUblockBtn(node);
-                return;
-              }
-
               // Get or create seafari-pill-extensions
               var extPill = document.getElementById("seafari-pill-extensions");
               if (!extPill) {
@@ -1997,7 +2835,31 @@ try {
             var extension = ExtensionParent.GlobalManager.getExtension("tab-overview@seafari.org");
             if (extension) {
               var overviewURL = "moz-extension://" + extension.uuid + "/overview.html";
-              if (window.gBrowser) {
+              // English: Only one Tab Overview page exists. Reuse it (in any
+              // window), close the extra copies, and open one only if none is left.
+              // Español: Solo existe una página de Vista de pestañas. Se reutiliza
+              // (en cualquier ventana), se cierran las copias y solo se abre una
+              // si no queda ninguna.
+              var found = [];
+              var ovWins = Services.wm.getEnumerator("navigator:browser");
+              while (ovWins.hasMoreElements()) {
+                var ovWin = ovWins.getNext();
+                if (!ovWin.gBrowser) { continue; }
+                for (var ovTab of ovWin.gBrowser.tabs) {
+                  try {
+                    var ovSpec = ovTab.linkedBrowser.currentURI.spec;
+                    if (ovSpec.indexOf(overviewURL) === 0) { found.push({ win: ovWin, tab: ovTab }); }
+                  } catch(e) {}
+                }
+              }
+              var keep = found.filter(function(f) { return f.win === window; })[0] || found[0];
+              found.forEach(function(f) {
+                if (f !== keep) { try { f.win.gBrowser.removeTab(f.tab); } catch(e) {} }
+              });
+              if (keep) {
+                keep.win.gBrowser.selectedTab = keep.tab;
+                try { keep.win.focus(); } catch(e) {}
+              } else if (window.gBrowser) {
                 window.gBrowser.selectedTab = window.gBrowser.addTrustedTab(overviewURL, {
                   triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()
                 });
@@ -2100,46 +2962,6 @@ try {
       }
     }
 
-    // --- Move uBlock button to replace tracking protection shield ---
-    try {
-      if (!window._seafariUblockRelocated) {
-        // Log all toolbar buttons to find uBlock
-        var allBtns = document.querySelectorAll("toolbarbutton");
-        var btnIds = [];
-        allBtns.forEach(function(b) { if (b.id) btnIds.push(b.id); });
-        log("All toolbarbutton IDs: " + btnIds.join(", "));
-
-        var ublockBtn = null;
-        // Method 1: exact ID
-        ublockBtn = document.getElementById("ublock0_raymondhill_net-browser-action");
-        if (!ublockBtn) {
-          // Method 2: query by attribute
-          ublockBtn = document.querySelector('[id*="ublock"][id*="browser-action"]');
-        }
-        if (!ublockBtn) {
-          // Method 3: by extension ID attribute
-          ublockBtn = document.querySelector('[data-extensionid="uBlock0@raymondhill.net"]');
-        }
-        if (!ublockBtn) {
-          // Method 4: by class webextension-action
-          var extBtns = document.querySelectorAll(".webextension-action");
-          extBtns.forEach(function(b) {
-            log("webextension-action button: id=" + b.id + " title=" + (b.getAttribute("tooltiptext") || b.getAttribute("title") || ""));
-            if (!ublockBtn && b.id && (b.id.indexOf("ublock") !== -1 || b.id.indexOf("uBlock") !== -1)) {
-              ublockBtn = b;
-            }
-          });
-        }
-
-        if (ublockBtn) {
-          relocateUblockBtn(ublockBtn);
-        } else {
-          log("uBlock button NOT found in toolbar");
-        }
-        window._seafariUblockRelocated = true;
-      }
-    } catch(e) { log("uBlock relocation error: " + e); }
-
     if (window.gBrowser) {
       if (!window._seafariRequestListenerAdded) {
         window.gBrowser.addEventListener("SeafariRequestData", function(event) {
@@ -2155,6 +2977,11 @@ try {
           } catch(e) {
             log("SeafariSaveData handler error: " + e);
           }
+        }, true);
+        // English: First-run setup from welcome.html: language and search engine.
+        // Español: Configuración inicial desde welcome.html: idioma y buscador.
+        window.gBrowser.addEventListener("SeafariSaveSetup", function(event) {
+          applySeafariSetup(event.detail);
         }, true);
         window._seafariRequestListenerAdded = true;
       }
@@ -2256,6 +3083,12 @@ try {
             if (doc.location.href.indexOf("newtab.html") !== -1 || doc.location.href === "about:newtab" || doc.location.href === "about:home") {
               injectDataIntoNTP(doc);
             }
+            if (doc.location.href.indexOf("welcome.html") !== -1 && !doc._seafariSetupListener) {
+              doc._seafariSetupListener = true;
+              doc.addEventListener("SeafariSaveSetup", function(setupEvent) {
+                applySeafariSetup(setupEvent.detail);
+              }, true);
+            }
           }
         } catch(e) {}
       }
@@ -2307,6 +3140,77 @@ try {
             return;
           }
         }
+        // English: Attach the stats frame script to every new tab page, so the
+        // blocker numbers arrive once the page is ready.
+        // Español: Adjuntar el frame script de estadísticas a cada página de
+        // nueva pestaña, para que los números lleguen cuando la página cargue.
+        if (url && url.indexOf("newtab.html") !== -1 && !aBrowser._seafariFrameScriptLoaded) {
+          aBrowser._seafariFrameScriptLoaded = true;
+          try {
+            aBrowser.messageManager.loadFrameScript("chrome://browser/content/seafari-content.js", false);
+            log("Frame script attached to new tab page");
+          } catch(e) {
+            log("Frame script attach failed: " + e);
+          }
+          // English: The page drops its query string and reloads. Set the new
+          // tab address to the clean one first, so Firefox sees the same
+          // address and keeps the bar empty. Then put the numbers back for the
+          // next tab.
+          // Español: La página quita su consulta y recarga. Poner primero la
+          // dirección limpia en la página de nueva pestaña, para que Firefox vea
+          // la misma dirección y deje la barra vacía. Luego devolver los números
+          // para la próxima pestaña.
+          try {
+            if (url && url.indexOf("newtab.html") !== -1) {
+              var prefBranch = Components.classes["@mozilla.org/preferences-service;1"]
+                .getService(Components.interfaces.nsIPrefBranch);
+              var setNewTabURL = function(newURL) {
+                try { prefBranch.setCharPref("browser.newtabpage.url", newURL); } catch(e) {}
+                try {
+                  ChromeUtils.importESModule("resource:///modules/AboutNewTab.sys.mjs").AboutNewTab.newTabURL = newURL;
+                } catch(e) {}
+              };
+              if (url.indexOf("blocked=") !== -1) {
+                setNewTabURL(url.split("?")[0]);
+              }
+              aBrowser.ownerGlobal.setTimeout(function() {
+                if (window._seafariStatsURL) setNewTabURL(window._seafariStatsURL);
+              }, 4000);
+            }
+          } catch(e) { log("New tab URL update failed: " + e); }
+
+
+        }
+
+        // English: The new profile page asks for the search engine; a frame script
+        // carries the choice from the page to the browser chrome.
+        // Español: La página de perfil nuevo pregunta el buscador; un frame script
+        // lleva la elección de la página al chrome del navegador.
+        if (url === "about:newprofile" && !aBrowser._seafariProfileFrame) {
+          aBrowser._seafariProfileFrame = true;
+          try {
+            aBrowser.messageManager.loadFrameScript("chrome://browser/content/seafari-content.js", false);
+            log("Frame script attached to the new profile page");
+          } catch(e) { log("Profile frame script failed: " + e); }
+        }
+
+        // English: The welcome page sends the first-run choices in its URL, so
+        // the chrome can read them without touching the page document.
+        // Español: La página de bienvenida envía las decisiones del primer
+        // arranque en su URL, así el chrome las lee sin tocar el documento.
+        if (url && url.indexOf("welcome.html") !== -1 && url.indexOf("apply=") !== -1) {
+          try {
+            var applyRaw = url.split("apply=")[1].split("&")[0];
+            applySeafariSetup(decodeURIComponent(applyRaw));
+            var cleanWelcome = url.split("?")[0] + "?v=" + encodeURIComponent(SEAFARI_VERSION) + "&done=1";
+            aBrowser.loadURI(Services.io.newURI(cleanWelcome), {
+              triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()
+            });
+          } catch(e) {
+            log("Welcome setup apply failed: " + e);
+          }
+          return;
+        }
         // Inject data into NTP pages
         var doc = aBrowser.contentDocument;
         if (doc && doc.location) {
@@ -2322,8 +3226,11 @@ try {
     try {
       if (win.gBrowser) {
         win.gBrowser.addTabsProgressListener(progressListener);
+        log("Tabs progress listener attached");
       }
-    } catch(err) {}
+    } catch(err) {
+      log("Tabs progress listener failed: " + err);
+    }
   }
 
   // Register on existing windows
@@ -3639,6 +4546,20 @@ cat <<EOF >> "$THEME_DIR/userContent.css"
     }
 }
 
+/* English: Hide Waterfox's own theme controls. Seafari fixes the theme through
+   policies, so letting the user change it would only break the look. */
+/* Español: Ocultar los controles de tema de Waterfox. Seafari fija el tema con
+   políticas, así que dejar que el usuario lo cambie solo rompería el aspecto. */
+@-moz-document url-prefix("about:preferences") {
+    setting-group[groupid="waterfoxBrowserStyle"],
+    setting-group[groupid="waterfoxThemeColors"],
+    setting-group[groupid="browserTheme"],
+    #browser-theme-group,
+    #web-appearance-manage-themes-link {
+        display: none !important;
+    }
+}
+
 /* Apple Safari layout variables and overrides */
 @-moz-document url-prefix("about:"), url-prefix("chrome://"), url-prefix("resource://") {
     :root {
@@ -3668,16 +4589,23 @@ cat <<EOF >> "$THEME_DIR/userContent.css"
     }
 
     /* Style main-buttons globally to look like macOS Tahoe (Flat Blue) */
+    moz-box-item,
+    moz-box-button,
+    moz-box-link,
+    moz-box-group {
+        --seafari-pill-radius: 7px;
+    }
+
     button,
     .button,
     moz-button {
-        border-radius: 999px !important;
-        --button-border-radius: 999px !important;
-        --button-border-radius-hover: 999px !important;
-        --button-border-radius-active: 999px !important;
-        --button-border-radius-large: 999px !important;
-        --button-border-radius-medium: 999px !important;
-        --button-border-radius-small: 999px !important;
+        border-radius: var(--seafari-pill-radius, 999px) !important;
+        --button-border-radius: var(--seafari-pill-radius, 999px) !important;
+        --button-border-radius-hover: var(--seafari-pill-radius, 999px) !important;
+        --button-border-radius-active: var(--seafari-pill-radius, 999px) !important;
+        --button-border-radius-large: var(--seafari-pill-radius, 999px) !important;
+        --button-border-radius-medium: var(--seafari-pill-radius, 999px) !important;
+        --button-border-radius-small: var(--seafari-pill-radius, 999px) !important;
         --button-background-color-primary: #0071e3 !important;
         --button-background-color-primary-hover: #005dc2 !important;
         --button-background-color-primary-active: #004da6 !important;
@@ -3800,6 +4728,182 @@ patch_ja() {
         s/^-vendor-short-name[[:space:]]*=[[:space:]]*.*/-vendor-short-name = Inled Group/g
     ' {} + 2>/dev/null || true
 
+    # English: Waterfox ships search partner ads enabled; Seafari disables them
+    # in the shipped defaults so the value is false even before policies load.
+    # Español: Waterfox trae activados los anuncios de socios de búsqueda;
+    # Seafari los desactiva en los defaults para que el valor sea false incluso
+    # antes de cargar las políticas.
+    find "$temp_dir" -name "02-privacy.js" -exec perl -pi -e 's/(waterfox\.blocker\.allowSearchPartnerAds",\s*)true/${1}false/' {} + 2>/dev/null || true
+
+    # English: Remove Waterfox text and wordmarks. Only text resources are
+    # touched: replacing inside .js/.mjs would break identifiers such as
+    # WaterfoxBlockerService, WaterfoxTheme or the blocker observer topic.
+    # Español: Eliminar los textos y marcas de Waterfox. Solo se tocan recursos
+    # de texto: reemplazar en .js/.mjs rompería identificadores como
+    # WaterfoxBlockerService, WaterfoxTheme o el topic del observador.
+    find "$temp_dir" -type f \( -name "*.properties" -o -name "*.dtd" -o -name "*.ftl" -o -name "*.json" -o -name "*.xhtml" -o -name "*.xml" -o -name "*.html" -o -name "*.css" -o -name "*.txt" \) -exec perl -pi -e 's|Waterfox|Seafari|g; s|BrowserWorks|Inled Group|g' {} + 2>/dev/null || true
+
+    # English: Three product surfaces are removed or fixed at the source:
+    # - No default bookmarks: Waterfox ships its own links, and the automatic
+    #   rename left invalid URLs.
+    # - Profile colour picker kept, with no random theme: the first option
+    #   keeps Adaptive Bar Colour; any other fixes a colour for that profile.
+    # - No "Search partner ads" setting: Seafari always blocks them.
+    # Español: Se quitan o corrigen tres cosas en el origen:
+    # - Sin marcadores predeterminados: Waterfox trae enlaces propios y el
+    #   renombrado automático dejaba URLs rotas.
+    # - Selector de color de perfil conservado, sin tema aleatorio: la primera
+    #   opción mantiene Adaptive Bar Colour; otra fija un color para ese perfil.
+    # - Sin ajuste «Search partner ads»: Seafari siempre los bloquea.
+    python3 - "$temp_dir" <<'PYEOF_PROFILE_FIXES'
+import os, re, sys
+root = sys.argv[1]
+
+empty_bookmarks = """<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Bookmarks</title>
+</head>
+<body>
+<h1>Bookmarks</h1>
+<dl><p>
+</dl><p>
+</body>
+</html>
+"""
+
+for dirpath, _, filenames in os.walk(root):
+    if "default-bookmarks.html" in filenames:
+        path = os.path.join(dirpath, "default-bookmarks.html")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(empty_bookmarks)
+        print("Cleared default bookmarks: " + path)
+
+    if "new-profile-card.mjs" in filenames:
+        path = os.path.join(dirpath, "new-profile-card.mjs")
+        with open(path, encoding="utf-8") as f:
+            source = f.read()
+        fixed = source.replace("this.setRandomTheme(isInAutomation),", "Promise.resolve(),")
+        # English: Ask for the search engine on this same page, under the theme.
+        # The browser chrome applies it through a frame script event.
+        # Español: Preguntar el buscador en esta misma página, bajo el tema. El
+        # chrome del navegador lo aplica con un evento del frame script.
+        if "seafari-engine-section" not in fixed:
+            engine_code = """
+  seafariEngines = ["Google", "Brave", "DuckDuckGo", "Qwant", "Startpage"];
+  seafariEngine = "Google";
+
+  seafariSendEngine() {
+    try {
+      document.dispatchEvent(
+        new CustomEvent("SeafariSetEngine", { bubbles: true, detail: this.seafariEngine })
+      );
+    } catch (e) {}
+  }
+
+  onSeafariEngine(name) {
+    this.seafariEngine = name;
+    this.seafariSendEngine();
+    this.requestUpdate();
+  }
+
+  onDoneClick() {
+    this.seafariSendEngine();
+    super.onDoneClick();
+  }
+
+  themesTemplate() {
+    return html`${super.themesTemplate()}
+      <div class="seafari-engine-section">
+        <h2 class="seafari-engine-title">Search engine</h2>
+        <div class="seafari-engines">
+          ${this.seafariEngines.map(
+            name => html`<label class="seafari-engine">
+              <input
+                type="radio"
+                name="seafari-engine"
+                .value=${name}
+                ?checked=${name === this.seafariEngine}
+                @change=${() => this.onSeafariEngine(name)}
+              />
+              <span>${name}</span>
+            </label>`
+          )}
+        </div>
+      </div>`;
+  }
+
+  headerTemplate() {"""
+            fixed = fixed.replace("\n  headerTemplate() {", engine_code, 1)
+        if fixed != source:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(fixed)
+            print("Disabled random profile theme in " + path)
+
+    if "edit-profile-card.css" in filenames:
+        path = os.path.join(dirpath, "edit-profile-card.css")
+        with open(path, encoding="utf-8") as f:
+            css = f.read()
+        if "seafari-engine-section" not in css:
+            css += """
+.seafari-engine-section { margin-block: 12px 4px; }
+.seafari-engine-title { font-size: 1.15em; font-weight: 600; margin: 0 0 8px; }
+.seafari-engines { display: flex; flex-wrap: wrap; gap: 8px; }
+.seafari-engine {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 14px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  cursor: pointer;
+}
+.seafari-engine:has(input:checked) { border-color: AccentColor; }
+.seafari-engine input { margin: 0; }
+"""
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(css)
+            print("Added search engine picker styles to " + path)
+
+    if "edit-profile-card.mjs" in filenames:
+        path = os.path.join(dirpath, "edit-profile-card.mjs")
+        with open(path, encoding="utf-8") as f:
+            source = f.read()
+        marker = "    return html`<moz-visual-picker\n      type=\"listbox\"\n      id=\"themes\""
+        hint = (
+            "    return html`<p class=\"seafari-theme-hint\" style=\"margin:0 0 8px;opacity:.75;font-size:13px\">"
+            "Leave it on <b>System</b> if you want Seafari&rsquo;s adaptive colour, which follows each page. "
+            "Picking any other colour fixes this profile&rsquo;s colour and turns adaptive colour off.</p><moz-visual-picker\n"
+            "      type=\"listbox\"\n      id=\"themes\""
+        )
+        if marker in source and "seafari-theme-hint" not in source:
+            source = source.replace(marker, hint, 1)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(source)
+            print("Added adaptive/fixed colour hint to profile theme picker in " + path)
+
+    if "waterfoxAdBlocking.mjs" in filenames:
+        path = os.path.join(dirpath, "waterfoxAdBlocking.mjs")
+        with open(path, encoding="utf-8") as f:
+            source = f.read()
+        source = source.replace(
+            '  { id: "waterfox.blocker.allowSearchPartnerAds", type: "bool" },\n', ""
+        )
+        source = re.sub(
+            r'Preferences\.addSetting\(\{\n  id: "waterfox-blocker-partner-ads",.*?\n\}\);[ \t]*\n\n',
+            "",
+            source,
+            flags=re.S,
+        )
+        source = re.sub(
+            r'      \{\n        id: "waterfox-blocker-partner-ads",.*?\n      \},\n',
+            "",
+            source,
+            flags=re.S,
+        )
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(source)
+        print("Removed search partner ads setting from " + path)
+PYEOF_PROFILE_FIXES
+
     # English: Overwrite Firefox branding images and wordmarks with Seafari versions if branding directory exists
     # Español: Sobrescribir las imágenes y marcas de texto de Firefox con las versiones de Seafari si existe el directorio de branding
     local branding_dir="$temp_dir/chrome/browser/content/branding"
@@ -3834,6 +4938,104 @@ EOF
     fi
 
 
+    # English: Startpage replaces Qwant/DuckDuckGo. It is added as a built-in
+    # engine, gets an icon, and becomes the hardcoded default that Waterfox
+    # picks on first run. No suggestions: Startpage has no stable public
+    # suggestions endpoint without a partner code.
+    # Español: Startpage sustituye a Qwant/DuckDuckGo. Se añade como motor
+    # incluido, con icono, y pasa a ser el motor por defecto que Waterfox elige
+    # en el primer arranque. Sin sugerencias: Startpage no tiene un endpoint
+    # público estable sin código de socio.
+    local search_json
+    search_json=$(find "$temp_dir" -path "*browser/search/BrowserSearchEngines.json" | head -n1)
+    if [ -n "$search_json" ]; then
+        echo "Adding Startpage engine to $search_json..."
+        python3 - "$search_json" <<'PYEOF_STARTPAGE'
+import json, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as f:
+    engines = json.load(f)
+if not any(e.get("identifier") == "brave" for e in engines):
+    engines.append({
+        "aliases": ["brave"],
+        "classification": "general",
+        "identifier": "brave",
+        "name": "Brave",
+        "urls": {
+            "search": {
+                "base": "https://search.brave.com/search",
+                "searchTermParamName": "q",
+            }
+        },
+    })
+if not any(e.get("identifier") == "startpage" for e in engines):
+    engines.append({
+        "aliases": ["startpage", "sp"],
+        "classification": "general",
+        "identifier": "startpage",
+        "name": "Startpage",
+        "urls": {
+            "search": {
+                "base": "https://www.startpage.com/sp/search",
+                "searchTermParamName": "q",
+            }
+        },
+    })
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(engines, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+PYEOF_STARTPAGE
+
+        local search_icons_json
+        search_icons_json="$(dirname "$search_json")/BrowserSearchEngineIcons.json"
+        if [ -f "$search_icons_json" ] && ! grep -q '"startpage"' "$search_icons_json"; then
+            python3 - "$search_icons_json" <<'PYEOF_ICONS'
+import json, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as f:
+    icons = json.load(f)
+if not any(entry[0] == "startpage" for entry in icons):
+    icons.append(["startpage", "chrome://browser/content/search/icons/startpage.svg"])
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(icons, f, indent=2)
+        f.write("\n")
+PYEOF_ICONS
+        fi
+        mkdir -p "$(dirname "$search_json")/icons"
+        cat > "$(dirname "$search_json")/icons/startpage.svg" <<'EOF_STARTPAGE_SVG'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <circle cx="8" cy="8" r="7" fill="#0d4a8f"/>
+  <path d="M10.6 5.2a2.9 2.9 0 0 0-4.1 0c-1.1 1.1-1.1 2.9 0 4 1.1 1.1 2.9 1.1 4 0" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M9.9 9.9 12 12" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>
+</svg>
+EOF_STARTPAGE_SVG
+    fi
+
+    # English: Make Startpage the default engine. Waterfox hardcodes Qwant or
+    # DuckDuckGo in this function, so the build fails if the patch stops
+    # matching a future release.
+    # Español: Hacer Startpage el motor por defecto. Waterfox fija Qwant o
+    # DuckDuckGo en esta función, así que el build falla si el parche deja de
+    # coincidir en una versión futura.
+    local search_service
+    search_service=$(find "$temp_dir" -name "SearchService.sys.mjs" | head -n1)
+    if [ -n "$search_service" ]; then
+        echo "Forcing Startpage as the default engine in $search_service..."
+        perl -0777 -pi -e 's/export function getWaterfoxDefaultSearchEngineId\(region\) \{.*?\n\}/export function getWaterfoxDefaultSearchEngineId(region) {\n  return "startpage";\n}/s' "$search_service"
+        if ! grep -q 'return "startpage";' "$search_service"; then
+            echo "ERROR: could not patch getWaterfoxDefaultSearchEngineId; Waterfox layout changed"
+            exit 1
+        fi
+    fi
+
+    # English: Copy the frame script that feeds the new tab blocker numbers.
+    # Español: Copiar el frame script que da a la nueva pestaña los números del
+    # bloqueador.
+    if [ -f "$ROOT_DIR/seafari-content.js" ]; then
+        mkdir -p "$temp_dir/chrome/browser/content/browser"
+        cp "$ROOT_DIR/seafari-content.js" "$temp_dir/chrome/browser/content/browser/seafari-content.js"
+    fi
+
     # English: Replace splash-logo.svg with Seafari logo and smooth breathing pulse
     # Español: Reemplazar splash-logo.svg con el logo de Seafari y pulso suave
     find "$temp_dir" -name "splash-logo.svg" 2>/dev/null | while read -r splash_file; do
@@ -3867,7 +5069,7 @@ EOF_SPLASH
         -o -iname "*cpm-fox*.svg" \
         -o -iname "sync-illustration*.svg" -o -iname "sync-promo*.svg" \
         -o -iname "avatar-fox*.svg" \
-    \) ! -name "splash-logo.svg" ! -name "share-firefox.svg" ! -name "window-firefox.svg" ! -name "aboutdebugging-firefox*.svg" ! -name "sidebar-firefox.svg" ! -name "firefox.svg" ! -name "firefox-view.svg" 2>/dev/null | while read -r file; do
+    \) ! -iname "*waterfox*" ! -name "splash-logo.svg" ! -name "share-firefox.svg" ! -name "window-firefox.svg" ! -name "aboutdebugging-firefox*.svg" ! -name "sidebar-firefox.svg" ! -name "firefox.svg" ! -name "firefox-view.svg" 2>/dev/null | while read -r file; do
         echo "Making fox/kit/mascot illustration transparent: $file"
         case "$file" in
             *.svg)
@@ -4051,6 +5253,29 @@ if idx1 != -1 and idx2 != -1:
         echo -e "\n.image-container { display: none !important; } :host { --promo-image-size: 0px !important; }" >> "$mp_file"
     done
 
+    # English: Replace Waterfox's round blocker icon with a plain shield
+    # (Lucide style). The icon follows the toolbar text colour.
+    # Español: Cambiar el icono redondo del bloqueador de Waterfox por un escudo
+    # simple (estilo Lucide). El icono sigue el color del texto de la barra.
+    find "$temp_dir" -path "*/blocker/waterfoxShield.svg" 2>/dev/null | while read -r shield_file; do
+        cat > "$shield_file" <<'EOF_SHIELD'
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">
+  <path fill="context-fill" d="M12 2 4 5v7c0 4.9 3.4 8.4 8 10 4.6-1.6 8-5.1 8-10V5l-8-3Z"/>
+</svg>
+EOF_SHIELD
+    done
+    find "$temp_dir" -name "waterfoxBlockerPanel.css" 2>/dev/null | while read -r shield_css; do
+        cat >> "$shield_css" <<'EOF_SHIELD_CSS'
+
+/* Seafari: the blocker icon is a monochrome shield that follows the text
+   colour of the toolbar. */
+#waterfox-blocker-toolbar-button {
+  -moz-context-properties: fill;
+  fill: currentColor;
+}
+EOF_SHIELD_CSS
+    done
+
     # English: Make all illustrations transparent in any folder named 'illustrations'
     # Español: Hacer transparentes todas las ilustraciones en cualquier carpeta llamada 'illustrations'
     find "$temp_dir" -type d -name "illustrations" | while read -r ill_dir; do
@@ -4110,6 +5335,18 @@ EOF
     --theme-primary-hover-color: #005dc2 !important;
     --theme-primary-active-color: #004da6 !important;
     --button-border-radius: 999px !important;
+}
+
+/* English: The selected section button keeps its blue text and tint; only the
+   blue bar on its left edge is removed.
+   Español: El botón de la sección seleccionada conserva el texto y el tinte
+   azules; solo se quita la barra azul de su borde izquierdo. */
+moz-page-nav-button {
+  --page-nav-button-indicator-width: 0px !important;
+}
+
+:host(moz-page-nav-button) button::before {
+  display: none !important;
 }
 
 moz-page-nav-button button:hover:not([selected]),
@@ -4370,6 +5607,70 @@ patch_application_ini() {
 patch_application_ini "$FIREFOX_DIR/application.ini"
 patch_application_ini "$FIREFOX_DIR/browser/application.ini"
 
+# English: The product name and the profile root are compiled into the binary;
+# application.ini is not used for them. Rewrite the two NUL-terminated strings
+# in place (same length or shorter, padded with NULs) and verify the result.
+# This is what makes --version say Seafari and the profile live in ~/.seafari.
+# Español: El nombre de producto y la raíz de perfiles están compilados en el
+# binario; application.ini no se usa para eso. Se reescriben las dos cadenas
+# terminadas en NUL en el mismo sitio (igual longitud o menor, rellenando con
+# NUL) y se verifica el resultado. Esto hace que --version diga Seafari y que
+# el perfil viva en ~/.seafari.
+patch_binary_strings() {
+    python3 - "$@" <<'PYEOF_BIN'
+import sys
+
+path = sys.argv[1]
+pairs = []
+for spec in sys.argv[2:]:
+    old, new = spec.split("=", 1)
+    pairs.append((old, new))
+
+data = bytearray(open(path, "rb").read())
+changed = 0
+for old, new in pairs:
+    o = old.encode("latin-1")
+    n = new.encode("latin-1")
+    if len(n) > len(o):
+        sys.exit("ERROR: replacement longer than original string: %s" % old)
+    found = 0
+    i = data.find(o)
+    while i != -1:
+        end = i + len(o)
+        if (i == 0 or data[i - 1] == 0) and (end >= len(data) or data[end] == 0):
+            data[i:end] = n + b"\x00" * (len(o) - len(n))
+            found += 1
+        i = data.find(o, i + len(o))
+    if found == 0:
+        sys.exit("ERROR: string not found as a standalone value: %s" % old)
+    changed += found
+    print("  %s -> %s (%d)" % (old, new, found))
+
+with open(path, "wb") as f:
+    f.write(data)
+print("  patched %d string(s) in %s" % (changed, path))
+PYEOF_BIN
+}
+
+if [ "$TARGET_OS" != "windows" ]; then
+    echo "Renaming and patching the browser binaries..."
+    if [ -f "$FIREFOX_DIR/waterfox-bin" ]; then
+        mv "$FIREFOX_DIR/waterfox-bin" "$FIREFOX_DIR/seafari-bin"
+    fi
+    if [ -f "$FIREFOX_DIR/waterfox" ]; then
+        mv "$FIREFOX_DIR/waterfox" "$FIREFOX_DIR/seafari"
+    fi
+    if [ -f "$FIREFOX_DIR/seafari-bin" ]; then
+        patch_binary_strings "$FIREFOX_DIR/seafari-bin" "Waterfox=Seafari" "BrowserWorks=Inled Group" "waterfox=seafari"
+        rm -f "$FIREFOX_DIR/seafari-bin.sig" "$FIREFOX_DIR/waterfox-bin.sig"
+        rm -f "$FIREFOX_DIR/waterfox.sig" "$FIREFOX_DIR/seafari.sig"
+        echo "  $( "$FIREFOX_DIR/seafari-bin" --version 2>/dev/null | head -n1 )"
+    else
+        echo "ERROR: waterfox-bin not found in the Linux tree"
+        exit 1
+    fi
+fi
+
 # English: Drop the Tor daemon next to the browser. Only the binary, its shared
 # libraries and the GeoIP databases are needed; pluggable transports are left
 # out to keep the installer small.
@@ -4412,14 +5713,79 @@ fi
 if [ "$TARGET_OS" == "windows" ]; then
     echo "Preparing Windows tree..."
 
-    if [ ! -f "$FIREFOX_DIR/firefox.exe" ]; then
-        echo "ERROR: firefox.exe not found in the Windows tree"
+    if [ ! -f "$FIREFOX_DIR/waterfox.exe" ]; then
+        echo "ERROR: waterfox.exe not found in the Windows tree"
         exit 1
     fi
     # English: Rename the executable so the process/shortcut reads as Seafari.
     # The embedded icon can only be changed by signing tools, so shortcuts use seafari.ico.
-    mv "$FIREFOX_DIR/firefox.exe" "$FIREFOX_DIR/seafari.exe"
-    rm -f "$FIREFOX_DIR/firefox.exe.sig"
+    mv "$FIREFOX_DIR/waterfox.exe" "$FIREFOX_DIR/seafari.exe"
+    rm -f "$FIREFOX_DIR/seafari.exe.sig" "$FIREFOX_DIR/waterfox.exe.sig"
+
+    # English: Waterfox keeps its product name and profile root as UTF-16 strings
+    # inside the exe and xul.dll. Rewrite them so %APPDATA%\Seafari is used and
+    # no Waterfox name is left in the binaries.
+    # Español: Waterfox guarda el nombre de producto y la raíz de perfiles como
+    # cadenas UTF-16 en el exe y en xul.dll. Se reescriben para usar
+    # %APPDATA%\Seafari y no dejar el nombre Waterfox en los binarios.
+    for wf_bin in "$FIREFOX_DIR/seafari.exe" "$FIREFOX_DIR/xul.dll"; do
+        if [ -f "$wf_bin" ]; then
+            python3 - "$wf_bin" <<'PYEOF_WINSTR'
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+changed = 0
+# English: Every wide string is replaced, not only NUL-terminated ones:
+# registry paths, ProgIDs and toast IDs carry the name inside longer text.
+# Español: Se sustituyen todas las cadenas anchas, no solo las terminadas en
+# NUL: rutas de registro, ProgIDs e IDs de notificación llevan el nombre dentro
+# de textos más largos.
+for old, new in (
+    ("Waterfox", "Seafari"),
+    ("BrowserWorks", "Inled Group"),
+    ("waterfox.exe", "seafari.exe"),
+):
+    o = old.encode("utf-16-le")
+    n = new.encode("utf-16-le")
+    if len(n) > len(o):
+        continue
+    i = data.find(o)
+    while i != -1:
+        end = i + len(o)
+        data[i:end] = n + b"\x00" * (len(o) - len(n))
+        changed += 1
+        i = data.find(o, i + len(o))
+print("  %d UTF-16 string(s) patched in %s" % (changed, path))
+with open(path, "wb") as f:
+    f.write(data)
+PYEOF_WINSTR
+        fi
+    done
+
+    # English: The same names also live as plain (narrow) C strings in the exe:
+    # the product name and the profile root. Without this the data folder is
+    # %APPDATA%\Waterfox\Profiles instead of %APPDATA%\Seafari\Profiles. Only
+    # standalone NUL-delimited strings are rewritten, as on Linux.
+    # Español: Los mismos nombres están también como cadenas C normales (estrechas)
+    # en el exe: el nombre de producto y la raíz de perfiles. Sin esto la carpeta de
+    # datos es %APPDATA%\Waterfox\Profiles en vez de %APPDATA%\Seafari\Profiles.
+    # Solo se reescriben cadenas completas delimitadas por NUL, como en Linux.
+    patch_binary_strings "$FIREFOX_DIR/seafari.exe" "Waterfox=Seafari" || echo "WARNING: Waterfox name not patched in seafari.exe"
+    patch_binary_strings "$FIREFOX_DIR/seafari.exe" "BrowserWorks=Inled Group" || echo "WARNING: vendor not patched in seafari.exe"
+
+    # English: Remove every Waterfox leftover: Start-menu tile manifests,
+    # private-browsing helper, its own updater and uninstaller. Seafari ships its
+    # own installer and updater.
+    # Español: Quitar todos los restos de Waterfox: manifiestos del mosaico del
+    # menú Inicio, el ayudante de navegación privada, su actualizador y su
+    # desinstalador. Seafari trae su propio instalador y actualizador.
+    rm -f "$FIREFOX_DIR/waterfox.VisualElementsManifest.xml"
+    rm -f "$FIREFOX_DIR/private_browsing.VisualElementsManifest.xml"
+    rm -rf "$FIREFOX_DIR/browser/VisualElements"
+    rm -rf "$FIREFOX_DIR/uninstall"
+    rm -f "$FIREFOX_DIR/updater.exe" "$FIREFOX_DIR/updater.ini" "$FIREFOX_DIR/update-settings.ini"
+    rm -f "$FIREFOX_DIR/private_browsing.exe" "$FIREFOX_DIR/private_browsing.exe.sig"
+    rm -f "$FIREFOX_DIR/xul.dll.sig"
 
     # English: The renamed binary still carries Firefox's VERSIONINFO (used by
     # the taskbar and the pin dialog) until rcedit runs at install time. If that
@@ -4463,8 +5829,8 @@ user_pref("keyword.enabled", true);
 user_pref("browser.search.suggest.enabled", true);
 user_pref("browser.urlbar.suggest.searches", true);
 user_pref("browser.urlbar.showSearchSuggestionsFirst", true);
-user_pref("browser.search.defaultEngine.US", "Google");
-user_pref("browser.search.order.1", "Google");
+user_pref("browser.search.defaultEngine.US", "Startpage");
+user_pref("browser.search.order.1", "Startpage");
 user_pref("browser.fixup.alternate.enabled", false);
 user_pref("browser.urlbar.dnsResolveSingleWordsAfterSearch", 0);
 user_pref("browser.startup.page", 1);
@@ -4494,6 +5860,7 @@ WINPREFS
     # perfil creado sin el lanzador también queda con el tema.
     mkdir -p "$FIREFOX_DIR/defaults/profile/chrome"
     cp -r "$THEME_DIR/." "$FIREFOX_DIR/defaults/profile/chrome/"
+    echo "$VERSION" > "$FIREFOX_DIR/defaults/profile/chrome/.seafari-theme-version"
     cp "$FIREFOX_DIR/seafari-prefs.js" "$FIREFOX_DIR/defaults/profile/user.js"
 
     # English: Windows titlebar: macOS traffic lights on the left, in reserved
@@ -4581,22 +5948,21 @@ WINCSS
 @echo off
 setlocal
 set "ROOT=%~dp0"
-set "PROFILE=%APPDATA%\Seafari"
-set "THEME=%ROOT%seafari-theme"
-if not exist "%PROFILE%\chrome" mkdir "%PROFILE%\chrome" >nul 2>&1
-if exist "%THEME%" (
-    robocopy "%THEME%" "%PROFILE%\chrome" /E /NFL /NDL /NJH /NJS /NP /R:2 /W:1 >nul 2>&1
-    if errorlevel 8 xcopy "%THEME%\*" "%PROFILE%\chrome\" /E /I /Y /Q >nul 2>&1
-)
-if exist "%ROOT%seafari-prefs.js" copy /Y "%ROOT%seafari-prefs.js" "%PROFILE%\user.js" >nul 2>&1
+rem English: Waterfox manages its own profiles under %APPDATA%\Seafari, and the
+rem autoconfig script copies the theme and the prefs into every profile, so this
+rem launcher does not force --profile or write user.js.
+rem Español: Waterfox gestiona sus perfiles en %APPDATA%\Seafari, y el script de
+rem autoconfig copia el tema y las prefs en cada perfil, así que este lanzador no
+rem fuerza --profile ni escribe user.js.
+if not exist "%APPDATA%\Seafari" mkdir "%APPDATA%\Seafari" >nul 2>&1
 rem English: Show the welcome/beta notice only on the very first launch.
 rem Español: Mostrar la bienvenida/aviso de beta solo en el primer arranque.
-if not exist "%PROFILE%\seafari-first-run.done" (
+if not exist "%APPDATA%\Seafari\seafari-first-run.done" (
     wscript //nologo "%ROOT%SeafariWelcome.vbs"
-    echo done> "%PROFILE%\seafari-first-run.done"
+    echo done> "%APPDATA%\Seafari\seafari-first-run.done"
 )
 rem No -no-remote: links opened from Windows must hand off to the running instance.
-start "" "%ROOT%seafari.exe" --name seafari --profile "%PROFILE%" %*
+start "" "%ROOT%seafari.exe" --name seafari %*
 endlocal
 WINCMD
 
@@ -4606,9 +5972,9 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 root = fso.GetParentFolderName(WScript.ScriptFullName)
 args = ""
 For Each a In WScript.Arguments
-  args = args & " """" & a & """""
+  args = args & " " & Chr(34) & a & Chr(34)
 Next
-CreateObject("WScript.Shell").Run """" & root & "\Seafari.cmd""" & args, 0, False
+CreateObject("WScript.Shell").Run Chr(34) & root & "\Seafari.cmd" & Chr(34) & args, 0, False
 WINVBS
 
     # English: First-run welcome dialog with the beta warning.
@@ -4645,6 +6011,55 @@ If answer = vbYes Then
   End If
 End If
 WINRESET
+
+    # English: Shortcut fixer run by the installer. Old builds created shortcuts
+    # (and the taskbar pin) with --profile pointing at the old profile folder,
+    # which skips Waterfox's profile system. Rewrite only those arguments, in
+    # place, so Windows keeps the pin where it is.
+    # Español: Reparador de accesos que ejecuta el instalador. Las builds viejas
+    # creaban accesos (y el anclaje de la barra) con --profile apuntando a la
+    # carpeta de perfil antigua, lo que se salta el sistema de perfiles de
+    # Waterfox. Reescribe solo esos argumentos, en su sitio, para que Windows
+    # mantenga el anclaje donde está.
+    cat <<'WINFIXLNK' > "$FIREFOX_DIR/SeafariFixShortcuts.vbs"
+' Seafari shortcut fixer (Windows)
+' Only the top level of each folder is read (plus the Seafari Start Menu
+' folder): the desktop can hold shared folders with thousands of files.
+Dim sh, fso, dirs, d, fixedAny
+fixedAny = False
+Set sh = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+dirs = Array( _
+  sh.ExpandEnvironmentStrings("%APPDATA%") & "\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar", _
+  sh.ExpandEnvironmentStrings("%APPDATA%") & "\Microsoft\Windows\Start Menu\Programs", _
+  sh.ExpandEnvironmentStrings("%APPDATA%") & "\Microsoft\Windows\Start Menu\Programs\Seafari", _
+  sh.SpecialFolders("Desktop"), _
+  sh.SpecialFolders("AllUsersDesktop"))
+On Error Resume Next
+For Each d In dirs
+  If fso.FolderExists(d) Then FixFolder fso.GetFolder(d)
+Next
+If fixedAny Then
+  sh.Popup "An old Seafari shortcut opened the old profile. It has been updated." & vbCrLf & vbCrLf & _
+    "If your taskbar icon still opens the old profile, unpin it and pin Seafari again from the Start menu.", 15, "Seafari", 64
+End If
+Sub FixFolder(folder)
+  Dim f, lnk, n
+  n = 0
+  For Each f In folder.Files
+    n = n + 1
+    If n > 200 Then Exit For
+    If LCase(fso.GetExtensionName(f.Name)) = "lnk" And LCase(Left(f.Name, 7)) = "seafari" Then
+      Set lnk = sh.CreateShortcut(f.Path)
+      If LCase(fso.GetFileName(lnk.TargetPath)) = "seafari.exe" And InStr(LCase(lnk.Arguments), "--profile") > 0 Then
+        lnk.Arguments = "--name seafari"
+        lnk.Save
+        fixedAny = True
+      End If
+    End If
+  Next
+End Sub
+WINFIXLNK
 
     cat <<'WINTXT' > "$FIREFOX_DIR/LEEME.txt"
 Seafari para Windows
@@ -4847,6 +6262,13 @@ Section "Install"
   Delete "\$INSTDIR\\firefox.ico"
   Delete "\$INSTDIR\\firefox.VisualElementsManifest.xml"
   Delete "\$INSTDIR\\default-browser-agent.exe"
+  ; English: Older builds bundled uBlock Origin as a distribution add-on. The
+  ; installer copies over the old folder, so that file survived and uBlock kept
+  ; coming back. Waterfox has its own blocker; remove it.
+  ; Español: Las builds antiguas empaquetaban uBlock Origin como complemento de
+  ; distribución. El instalador copia sobre la carpeta vieja, así que ese archivo
+  ; sobrevivía y uBlock seguía volviendo. Waterfox tiene su propio bloqueador.
+  Delete "\$INSTDIR\\distribution\\extensions\\uBlock0@raymondhill.net.xpi"
 ${RCEDIT_NSIS}
   WriteUninstaller "\$INSTDIR\\Uninstall.exe"
   CreateDirectory "\$SMPROGRAMS\\Seafari"
@@ -4856,9 +6278,9 @@ ${RCEDIT_NSIS}
   ; Español: Apuntar los accesos de Inicio/Escritorio al exe (no al VBS):
   ; Windows solo puede anclar una aplicación real, y un destino wscript era lo
   ; que hacía que el diálogo de anclaje pareciera Firefox.
-  CreateShortcut "\$SMPROGRAMS\\Seafari\\Seafari.lnk" "\$INSTDIR\\seafari.exe" '--name seafari --profile $\"\$APPDATA\\Seafari$\"' "${WIN_ICON_PATH}" 0
+  CreateShortcut "\$SMPROGRAMS\\Seafari\\Seafari.lnk" "\$INSTDIR\\seafari.exe" '--name seafari' "${WIN_ICON_PATH}" 0
   CreateShortcut "\$SMPROGRAMS\\Seafari\\Reset Seafari.lnk" "\$INSTDIR\\SeafariReset.vbs" "" "${WIN_ICON_PATH}" 0
-  CreateShortcut "\$DESKTOP\\Seafari.lnk" "\$INSTDIR\\seafari.exe" '--name seafari --profile $\"\$APPDATA\\Seafari$\"' "${WIN_ICON_PATH}" 0
+  CreateShortcut "\$DESKTOP\\Seafari.lnk" "\$INSTDIR\\seafari.exe" '--name seafari' "${WIN_ICON_PATH}" 0
 
   ; English: Windows blocks the shell "pin to taskbar" verb for installers, so a
   ; fresh install drops a shortcut in the pinned-taskbar folder instead. It
@@ -4875,37 +6297,21 @@ ${RCEDIT_NSIS}
   ; el único anclaje era el manual, que lanza seafari.exe sin --profile y acaba
   ; pareciendo un Firefox sin configurar.
   CreateDirectory "\$APPDATA\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar"
-  CreateShortcut "\$APPDATA\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Seafari.lnk" "\$INSTDIR\\seafari.exe" '--name seafari --profile $\"\$APPDATA\\Seafari$\"' "${WIN_ICON_PATH}" 0
+  CreateShortcut "\$APPDATA\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Seafari.lnk" "\$INSTDIR\\seafari.exe" '--name seafari' "${WIN_ICON_PATH}" 0
+  ; English: Fix older shortcuts and pins that still force --profile.
+  ; Español: Reparar accesos y anclajes antiguos que aún fuerzan --profile.
+  ; English: Not waited for, and capped at 20 s, so it can never stall the installer.
+  ; Español: No se espera y se limita a 20 s, para que nunca bloquee el instalador.
+  Exec '"\$SYSDIR\\wscript.exe" //nologo //T:20 "\$INSTDIR\\SeafariFixShortcuts.vbs"'
 
   ; English: A taskbar pin created from the live window runs seafari.exe with no
-  ; arguments. Point the default profile root at Seafari's real profile so that
-  ; launch opens the user's Seafari instead of creating a fresh Firefox-like one.
+  ; arguments. Waterfox derives its profiles root from the patched product name,
+  ; so that launch opens the user's Seafari profile (%APPDATA%\Seafari) and the
+  ; autoconfig copies the theme into every profile it finds.
   ; Español: Un anclaje creado desde la ventana ejecuta seafari.exe sin
-  ; argumentos. Apuntar la raíz de perfiles por defecto al perfil real de Seafari
-  ; para que abra su Seafari en vez de crear uno nuevo tipo Firefox.
-  CreateDirectory "\$APPDATA\\Inled Group\\Seafari"
-  FileOpen \$0 "\$APPDATA\\Inled Group\\Seafari\\profiles.ini" w
-  FileWrite \$0 "[Profile0]$\r$\nName=Seafari$\r$\nIsRelative=0$\r$\nPath=\$APPDATA\\Seafari$\r$\nDefault=1$\r$\n$\r$\n[General]$\r\nStartWithLastProfile=1$\r$\nVersion=2$\r$\n"
-  FileClose \$0
-  ; English: Cover builds whose vendor metadata resolves to Mozilla instead of
-  ; Inled Group; an unused profiles.ini is harmless.
-  ; Español: Cubrir builds cuyo vendor resuelve a Mozilla en vez de Inled
-  ; Group; un profiles.ini sin usar no molesta.
-  CreateDirectory "\$APPDATA\\Mozilla\\Seafari"
-  FileOpen \$0 "\$APPDATA\\Mozilla\\Seafari\\profiles.ini" w
-  FileWrite \$0 "[Profile0]$\r$\nName=Seafari$\r$\nIsRelative=0$\r\nPath=\$APPDATA\\Seafari$\r$\nDefault=1$\r$\n$\r$\n[General]$\r$\nStartWithLastProfile=1$\r$\nVersion=2$\r$\n"
-  FileClose \$0
-
-  ; English: Always lay down the theme in the real profile. A taskbar pin runs
-  ; seafari.exe directly (no Seafari.cmd), so relying on a previous launcher run
-  ; left the profile without chrome/ and the browser looked unthemed.
-  ; Español: Copiar siempre el tema al perfil real. Un anclaje ejecuta
-  ; seafari.exe directamente (sin Seafari.cmd), así que depender de un arranque
-  ; previo dejaba el perfil sin chrome/ y el navegador se veía sin tema.
-  CreateDirectory "\$APPDATA\\Seafari\\chrome"
-  nsExec::ExecToLog '"\$SYSDIR\robocopy.exe" "\$INSTDIR\seafari-theme" "\$APPDATA\\Seafari\\chrome" /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1'
-  Pop \$0
-  CopyFiles /SILENT "\$INSTDIR\\seafari-prefs.js" "\$APPDATA\\Seafari\\user.js"
+  ; argumentos. Waterfox deriva la raíz de perfiles del nombre de producto
+  ; parcheado, así que ese arranque abre el perfil de Seafari (%APPDATA%\Seafari)
+  ; y el autoconfig copia el tema en cada perfil que encuentra.
   WriteRegStr HKCU "Software\\Seafari" "InstallDir" "\$INSTDIR"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Seafari" "DisplayName" "Seafari"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Seafari" "DisplayVersion" "$VERSION"
@@ -4920,12 +6326,12 @@ ${RCEDIT_NSIS}
   WriteRegStr HKCU "Software\\Classes\\SeafariHTML" "" "Seafari HTML Document"
   WriteRegStr HKCU "Software\\Classes\\SeafariHTML" "FriendlyTypeName" "Seafari HTML Document"
   WriteRegStr HKCU "Software\\Classes\\SeafariHTML\\DefaultIcon" "" '"\$INSTDIR\\seafari.ico",0'
-  WriteRegStr HKCU "Software\\Classes\\SeafariHTML\\shell\\open\\command" "" '"wscript.exe" "\$INSTDIR\\Seafari.vbs" "%1"'
+  WriteRegStr HKCU "Software\\Classes\\SeafariHTML\\shell\\open\\command" "" '"\$INSTDIR\\seafari.exe" --name seafari -url "%1"'
   ; ProgID for URL protocols (http/https)
   WriteRegStr HKCU "Software\\Classes\\SeafariURL" "" "Seafari URL"
   WriteRegStr HKCU "Software\\Classes\\SeafariURL" "FriendlyTypeName" "Seafari URL"
   WriteRegStr HKCU "Software\\Classes\\SeafariURL\\DefaultIcon" "" '"\$INSTDIR\\seafari.ico",0'
-  WriteRegStr HKCU "Software\\Classes\\SeafariURL\\shell\\open\\command" "" '"wscript.exe" "\$INSTDIR\\Seafari.vbs" "%1"'
+  WriteRegStr HKCU "Software\\Classes\\SeafariURL\\shell\\open\\command" "" '"\$INSTDIR\\seafari.exe" --name seafari -url "%1"'
   ; "Open with" entries
   WriteRegStr HKCU "Software\\Classes\\.html\\OpenWithProgids" "SeafariHTML" ""
   WriteRegStr HKCU "Software\\Classes\\.htm\\OpenWithProgids" "SeafariHTML" ""
@@ -4950,7 +6356,11 @@ ${RCEDIT_NSIS}
   WriteRegStr HKCU "Software\\Clients\\StartMenuInternet\\Seafari\\Capabilities\\URLAssociations" "http" "SeafariURL"
   WriteRegStr HKCU "Software\\Clients\\StartMenuInternet\\Seafari\\Capabilities\\URLAssociations" "https" "SeafariURL"
   WriteRegStr HKCU "Software\\Clients\\StartMenuInternet\\Seafari\\DefaultIcon" "" '"\$INSTDIR\\seafari.ico",0'
-  WriteRegStr HKCU "Software\\Clients\\StartMenuInternet\\Seafari\\shell\\open\\command" "" '"wscript.exe" "\$INSTDIR\\Seafari.vbs"'
+  WriteRegStr HKCU "Software\\Clients\\StartMenuInternet\\Seafari\\shell\\open\\command" "" '"\$INSTDIR\\seafari.exe" --name seafari'
+  ; English: The "Open with" list shows the exe's own entry: name it Seafari.
+  ; Español: La lista "Abrir con" muestra la entrada propia del exe: se llama Seafari.
+  WriteRegStr HKCU "Software\\Classes\\Applications\\seafari.exe" "FriendlyAppName" "Seafari"
+  WriteRegStr HKCU "Software\\Classes\\Applications\\seafari.exe\\shell\\open\\command" "" '"\$INSTDIR\\seafari.exe" --name seafari -url "%1"'
 SectionEnd
 
 Section "Uninstall"
@@ -4967,6 +6377,7 @@ Section "Uninstall"
   DeleteRegValue HKCU "Software\\Classes\\.shtml\\OpenWithProgids" "SeafariHTML"
   DeleteRegKey HKCU "Software\\Classes\\SeafariHTML"
   DeleteRegKey HKCU "Software\\Classes\\SeafariURL"
+  DeleteRegKey HKCU "Software\\Classes\\Applications\\seafari.exe"
   DeleteRegKey HKCU "Software\\Clients\\StartMenuInternet\\Seafari"
   DeleteRegKey HKCU "Software\\Seafari"
   ; English: User profile (%APPDATA%\\Seafari) is kept on purpose.
@@ -4990,96 +6401,23 @@ cat <<'EOF' > "$WORKSPACE/seafari.sh"
 #!/bin/bash
 HERE=$(dirname $(readlink -f $0))
 if [ -d "$HERE/firefox" ]; then LIB_DIR="$HERE/firefox"; elif [ -d "$HERE/usr/lib/seafari" ]; then LIB_DIR="$HERE/usr/lib/seafari"; elif [ -d "/usr/lib/seafari" ]; then LIB_DIR="/usr/lib/seafari"; else LIB_DIR="$HERE/firefox"; fi
-PROFILE_DIR="${SEAFARI_PROFILE:-$HOME/.mozilla/seafari-profile}"
-mkdir -p "$PROFILE_DIR/chrome"
-# English: After a crash Firefox leaves a stale lock; the next launch then says
-# the profile is in use and offers to create a new one, which loses the theme.
-# Remove it only when the PID that owns it is no longer alive.
-# Español: Tras un cierre forzado Firefox deja un lock huérfano; el siguiente
-# arranque dice que el perfil está en uso y ofrece crear uno nuevo, perdiendo el
-# tema. Borrarlo solo cuando el PID dueño ya no existe.
-if [ -L "$PROFILE_DIR/lock" ]; then
-  LOCK_TARGET=$(readlink "$PROFILE_DIR/lock")
-  LOCK_PID=${LOCK_TARGET##*:+}
-  LOCK_PID=${LOCK_PID##*:}
-  if kill -0 "$LOCK_PID" 2>/dev/null; then
-    # English: Seafari is already running. Starting a second process on the
-    # same profile makes Firefox offer to create a new profile and lose the
-    # theme/extensions, so just leave the running window in charge.
-    # Español: Seafari ya está abierto. Arrancar un segundo proceso sobre el
-    # mismo perfil hace que Firefox ofrezca crear un perfil nuevo y perder el
-    # tema/extensiones, así que dejar la ventana abierta al mando.
-    exit 0
-  fi
-  rm -f "$PROFILE_DIR/lock" "$PROFILE_DIR/.parentlock"
-elif [ -f "$PROFILE_DIR/.parentlock" ]; then
-  rm -f "$PROFILE_DIR/.parentlock"
-fi
-cp -rf "$LIB_DIR/seafari-theme/." "$PROFILE_DIR/chrome/"
-USER_JS="$PROFILE_DIR/user.js"
-if [ ! -f "$USER_JS" ]; then touch "$USER_JS"; fi
-# Clean and add stylesheet and search preference defaults to prevent system overriding
-sed -i '/toolkit.legacyUserProfileCustomizations.stylesheets/d' "$USER_JS"
-echo 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);' >> "$USER_JS"
-sed -i '/keyword.enabled/d' "$USER_JS"
-echo 'user_pref("keyword.enabled", true);' >> "$USER_JS"
-sed -i '/browser.search.suggest.enabled/d' "$USER_JS"
-echo 'user_pref("browser.search.suggest.enabled", true);' >> "$USER_JS"
-sed -i '/browser.urlbar.suggest.searches/d' "$USER_JS"
-echo 'user_pref("browser.urlbar.suggest.searches", true);' >> "$USER_JS"
-sed -i '/browser.urlbar.showSearchSuggestionsFirst/d' "$USER_JS"
-echo 'user_pref("browser.urlbar.showSearchSuggestionsFirst", true);' >> "$USER_JS"
-sed -i '/browser.search.defaultEngine.US/d' "$USER_JS"
-echo 'user_pref("browser.search.defaultEngine.US", "Google");' >> "$USER_JS"
-sed -i '/browser.search.order.1/d' "$USER_JS"
-echo 'user_pref("browser.search.order.1", "Google");' >> "$USER_JS"
-sed -i '/browser.fixup.alternate.enabled/d' "$USER_JS"
-echo 'user_pref("browser.fixup.alternate.enabled", false);' >> "$USER_JS"
-sed -i '/browser.urlbar.dnsResolveSingleWordsAfterSearch/d' "$USER_JS"
-echo 'user_pref("browser.urlbar.dnsResolveSingleWordsAfterSearch", 0);' >> "$USER_JS"
-sed -i '/browser.startup.page/d' "$USER_JS"
-echo 'user_pref("browser.startup.page", 1);' >> "$USER_JS"
-sed -i '/browser.startup.homepage_override.mstone/d' "$USER_JS"
-echo 'user_pref("browser.startup.homepage_override.mstone", "ignore");' >> "$USER_JS"
-sed -i '/browser.newtabpage.url/d' "$USER_JS"
-echo "user_pref(\"browser.newtabpage.url\", \"file://$PROFILE_DIR/chrome/newtab.html\");" >> "$USER_JS"
-sed -i '/browser.newtabpage.activity-stream.enabled/d' "$USER_JS"
-echo 'user_pref("browser.newtabpage.activity-stream.enabled", false);' >> "$USER_JS"
-sed -i '/browser.preonboarding.enabled/d' "$USER_JS"
-echo 'user_pref("browser.preonboarding.enabled", true);' >> "$USER_JS"
-sed -i '/termsofuse.bypassNotification/d' "$USER_JS"
-echo 'user_pref("termsofuse.bypassNotification", true);' >> "$USER_JS"
-sed -i '/termsofuse.acceptedVersion/d' "$USER_JS"
-echo 'user_pref("termsofuse.acceptedVersion", 999);' >> "$USER_JS"
-sed -i '/datareporting.policy.dataSubmissionEnabled/d' "$USER_JS"
-echo 'user_pref("datareporting.policy.dataSubmissionEnabled", false);' >> "$USER_JS"
-sed -i '/datareporting.policy.dataSubmissionPolicyAcceptedVersion/d' "$USER_JS"
-echo 'user_pref("datareporting.policy.dataSubmissionPolicyAcceptedVersion", 999);' >> "$USER_JS"
-sed -i '/browser.aboutwelcome.enabled/d' "$USER_JS"
-echo 'user_pref("browser.aboutwelcome.enabled", false);' >> "$USER_JS"
-sed -i '/browser.aboutwelcome.experimentsGate.enabled/d' "$USER_JS"
-echo 'user_pref("browser.aboutwelcome.experimentsGate.enabled", false);' >> "$USER_JS"
-sed -i '/xpinstall.enabled/d' "$USER_JS"
-echo 'user_pref("xpinstall.enabled", true);' >> "$USER_JS"
-sed -i '/xpinstall.whitelist.required/d' "$USER_JS"
-echo 'user_pref("xpinstall.whitelist.required", false);' >> "$USER_JS"
-sed -i '/browser.tabs.remote.autostart/d' "$USER_JS"
-echo 'user_pref("browser.tabs.remote.autostart", true);' >> "$USER_JS"
-sed -i '/extensions.webextensions.remote/d' "$USER_JS"
-echo 'user_pref("extensions.webextensions.remote", true);' >> "$USER_JS"
-sed -i '/browser.startup.homepage/d' "$USER_JS"
-echo "user_pref(\"browser.startup.homepage\", \"file://$PROFILE_DIR/chrome/newtab.html\");" >> "$USER_JS"
-
-CRASH_LOG="$PROFILE_DIR/seafari_crash.log"
+# English: No --profile and no user.js edits: Waterfox keeps its own
+# profiles.ini under ~/.seafari, so every profile gets the theme, the prefs and
+# the new tab page from the autoconfig script.
+# Español: Sin --profile ni ediciones de user.js: Waterfox guarda su
+# profiles.ini en ~/.seafari, así que todos los perfiles reciben el tema, las
+# prefs y la nueva pestaña desde el script de autoconfig.
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/seafari"
+mkdir -p "$STATE_DIR"
+CRASH_LOG="$STATE_DIR/seafari_crash.log"
 echo "=== Seafari Session Start: $(date) ===" > "$CRASH_LOG"
 
-# Run Firefox capturing logs
 export MOZ_CRASHREPORTER_DISABLE=1
 # English: No -no-remote: a second launch must hand off to the running
 # instance instead of fighting over the profile.
 # Español: Sin -no-remote: un segundo arranque debe entregar la URL a la
 # instancia abierta en vez de pelearse por el perfil.
-"$LIB_DIR/firefox" --name "seafari" --class "seafari" --profile "$PROFILE_DIR" "$@" 2>&1 | tee -a "$CRASH_LOG"
+"$LIB_DIR/seafari" --name "seafari" --class "seafari" "$@" 2>&1 | tee -a "$CRASH_LOG"
 EXIT_CODE=${PIPESTATUS[0]}
 
 echo "=== Seafari Session End with exit code $EXIT_CODE ===" >> "$CRASH_LOG"
