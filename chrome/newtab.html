@@ -1363,8 +1363,8 @@
         const favEl = document.createElement("div");
         favEl.className = "fav-item-wrapper";
         
-        // We use Google Favicons API
-        const faviconUrl = `https://www.google.com/s2/favicons?sz=64&domain=${domain}`;
+        // DuckDuckGo favicon service
+        const faviconUrl = `https://icons.duckduckgo.com/ip3/${domain}.ico`;
 
         favEl.innerHTML = `
           <a class="fav-item" href="${fav.url}">
@@ -1426,7 +1426,7 @@
         const histEl = document.createElement("div");
         histEl.className = "fav-item-wrapper";
         
-        const faviconUrl = `https://www.google.com/s2/favicons?sz=64&domain=${domain}`;
+        const faviconUrl = `https://icons.duckduckgo.com/ip3/${domain}.ico`;
 
         histEl.innerHTML = `
           <a class="fav-item" href="${hist.url}">
@@ -1446,7 +1446,7 @@
 
       state.readingList.forEach((item, index) => {
         const domain = item.domain || getDomain(item.url);
-        const faviconUrl = `https://www.google.com/s2/favicons?sz=32&domain=${domain}`;
+        const faviconUrl = `https://icons.duckduckgo.com/ip3/${domain}.ico`;
 
         const card = document.createElement("div");
         card.className = "read-card-wrapper";

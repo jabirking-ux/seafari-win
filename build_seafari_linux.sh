@@ -360,6 +360,30 @@ pref("waterfox.search.suggestions.useProxy", false);
 // y 3% con ambos. Los temporizadores siguen latiendo cada segundo.
 pref("dom.timeout.background_budget_regeneration_rate", 25);
 pref("dom.timeout.background_throttling_max_budget", 20);
+// English: Calls home that Seafari does not need. DNS goes through the system
+// resolver (a router or AdGuard filter keeps working), the country is not looked
+// up at location.services.mozilla.com, and Seafari is not updated from the
+// Waterfox servers: it is updated by installing a Seafari release.
+// Español: Llamadas a casa que Seafari no necesita. El DNS va por el resolutor
+// del sistema (un filtro de router o de AdGuard sigue funcionando), el país no se
+// consulta en location.services.mozilla.com y Seafari no se actualiza desde los
+// servidores de Waterfox: se actualiza instalando una release de Seafari.
+pref("network.trr.mode", 5);
+pref("network.trr.use_ohttp", false);
+pref("network.trr.uri", "");
+pref("network.trr.ohttp.relay_uri", "");
+pref("network.trr.ohttp.config_uri", "");
+pref("network.trr.ohttp.uri", "");
+pref("browser.region.network.url", "");
+pref("browser.region.update.enabled", false);
+pref("app.update.enabled", false);
+pref("app.update.auto", false);
+pref("app.update.service.enabled", false);
+pref("app.update.background.enabled", false);
+pref("app.update.checkInstallTime", false);
+pref("app.update.url.override", "");
+pref("extensions.systemAddon.update.url", "");
+pref("extensions.systemAddon.update.enabled", false);
 EOF
 cat <<EOF > "$FIREFOX_DIR/defaults/pref/autoconfig.js"
 pref("general.config.filename", "seafari.cfg");
@@ -681,6 +705,12 @@ var applySeafariSetup = function(raw) {
       try { setupPrefs.setCharPref("intl.locale.requested", ""); } catch(e) {}
       try { setupPrefs.setCharPref("intl.accept_languages", "en-US,en"); } catch(e) {}
     }
+    // English: Web push goes through Mozilla's push service, so it is asked.
+    // Español: Las notificaciones push pasan por el servicio de Mozilla, así que se pregunta.
+    if (typeof setupData.push === "boolean") {
+      try { setupPrefs.setBoolPref("dom.push.enabled", setupData.push); } catch(e) {}
+      try { setupPrefs.setBoolPref("dom.push.connection.enabled", setupData.push); } catch(e) {}
+    }
     var setupEngineName = setupData.engine ? String(setupData.engine) : "";
     var searchService = null;
     try {
@@ -938,10 +968,19 @@ try {
     try { welcomePrefs.setCharPref("seafari.welcome.version", SEAFARI_VERSION); } catch(e) {}
     try { welcomePrefs.setBoolPref("seafari.setup.completed", true); } catch(e) {}
   } else if (welcomeSeen !== SEAFARI_VERSION) {
-    // English: The version page has no setup dialog any more: the search engine
-    // is asked on the new profile page and the language follows the system.
-    // Español: La página de versión ya no tiene diálogo de configuración: el
-    // buscador se pregunta en la página de perfil nuevo y el idioma sigue al sistema.
+    // English: On a brand new first profile the page also asks the UI language
+    // and the search engine (setup=1). It is asked once: the flag is set now, so
+    // closing the tab without answering does not ask again.
+    // Español: En el primer perfil nuevo la página pregunta además el idioma de
+    // la interfaz y el buscador (setup=1). Se pregunta una vez: la marca se pone
+    // ya, así que cerrar la pestaña sin responder no vuelve a preguntar.
+    var setupFirstRun = !setupDone;
+    if (setupFirstRun) {
+      // English: Push stays off until the user says yes in the setup dialog.
+      // Español: El push queda apagado hasta que el usuario diga que sí en el asistente.
+      try { welcomePrefs.setBoolPref("dom.push.enabled", false); } catch(e) {}
+      try { welcomePrefs.setBoolPref("dom.push.connection.enabled", false); } catch(e) {}
+    }
     try { welcomePrefs.setBoolPref("seafari.setup.completed", true); } catch(e) {}
     var welcomeFile = Components.classes["@mozilla.org/file/directory_service;1"]
                                 .getService(Components.interfaces.nsIProperties)
@@ -952,7 +991,8 @@ try {
       var welcomeURI = Components.classes["@mozilla.org/network/io-service;1"]
                                  .getService(Components.interfaces.nsIIOService)
                                  .newFileURI(welcomeFile).spec +
-                                 "?v=" + encodeURIComponent(SEAFARI_VERSION);
+                                 "?v=" + encodeURIComponent(SEAFARI_VERSION) +
+                                 (setupFirstRun ? "&setup=1" : "");
       var welcomeOpened = false;
       // English: Keep the timers in script scope so they cannot be collected.
       // Español: Mantener los temporizadores en el ámbito del script para que no se recojan.
@@ -1029,6 +1069,47 @@ try {
   }
 } catch(e) {
   log("Welcome setup failed: " + e);
+}
+
+// English: Calls home that Seafari does not need. These are set on the default
+// branch from here because the Waterfox preference files inside omni.ja load
+// after defaults/pref/seafari.js and would win there. A user value in
+// about:config still wins over them.
+// Español: Llamadas a casa que Seafari no necesita. Se fijan en la rama por
+// defecto desde aquí porque los ficheros de prefs de Waterfox dentro de omni.ja
+// se cargan después de defaults/pref/seafari.js y ganarían allí. Un valor del
+// usuario en about:config sigue ganando a estos.
+try {
+  var privacyDefaults = {
+    "network.trr.mode": 5,
+    "network.trr.use_ohttp": false,
+    "network.trr.uri": "",
+    "network.trr.ohttp.relay_uri": "",
+    "network.trr.ohttp.config_uri": "",
+    "network.trr.ohttp.uri": "",
+    "browser.region.network.url": "",
+    "browser.region.update.enabled": false,
+    "app.update.enabled": false,
+    "app.update.auto": false,
+    "app.update.service.enabled": false,
+    "app.update.background.enabled": false,
+    "app.update.checkInstallTime": false,
+    "app.update.url.override": "",
+    "extensions.systemAddon.update.url": "",
+    "extensions.systemAddon.update.enabled": false,
+    "security.remote_settings.crlite_filters.enabled": false
+  };
+  var privacyBranch = Services.prefs.getDefaultBranch("");
+  Object.keys(privacyDefaults).forEach(function(name) {
+    var value = privacyDefaults[name];
+    try {
+      if (typeof value === "number") { privacyBranch.setIntPref(name, value); }
+      else if (typeof value === "boolean") { privacyBranch.setBoolPref(name, value); }
+      else { privacyBranch.setStringPref(name, value); }
+    } catch(e) { log("Privacy default failed for " + name + ": " + e); }
+  });
+} catch(e) {
+  log("Privacy defaults failed: " + e);
 }
 
 try {
@@ -5268,6 +5349,53 @@ if idx1 != -1 and idx2 != -1:
         echo "Patching Extension.sys.mjs for multilingual branding preservation..."
         perl -pi -e 's|if \(typeof path === "string"\) \{|if (alias === "branding") continue;\n          if (typeof path === "string") {|g' "$ext_sys"
         perl -0777 -pi -e 's|(L10nRegistry\.getInstance\(\)\.registerSources\(fileSources\);)|try {\n      fileSources.push(new L10nFileSource("seafari-brand-" + langpackId, langpackId, this.startupData.languages, "resource:///localization/en-US/"));\n    } catch(e) {}\n    ${1}|g' "$ext_sys"
+    fi
+
+    # English: Remote Settings never talks to Mozilla. Firefox ignores the
+    # services.settings.server preference on release builds, and pointing it away
+    # also turns off the snapshots of the collections shipped in the package, so
+    # instead the remote activity check always says "skip". Collections are then
+    # served from the bundled snapshots and the local database only.
+    # Español: Remote Settings no habla nunca con Mozilla. Firefox ignora la pref
+    # services.settings.server en las builds de release, y desviarla además apaga
+    # las copias de las colecciones que van en el paquete, así que en su lugar la
+    # comprobación de actividad remota responde siempre "omitir". Las colecciones
+    # se sirven solo desde las copias del paquete y la base de datos local.
+    # English: Waterfox keeps most collections offline already and lets only a few
+    # security ones sync (add-on blocklist, certificate revocation, tracking
+    # lists). Seafari empties that list, so nothing syncs or downloads.
+    # Español: Waterfox ya mantiene casi todas las colecciones sin red y deja
+    # sincronizar solo unas pocas de seguridad (lista de bloqueo de extensiones,
+    # revocación de certificados, listas de rastreo). Seafari vacía esa lista, así
+    # que nada se sincroniza ni se descarga.
+    local rs_policy="$temp_dir/modules/services-settings/WaterfoxSettingsPolicy.sys.mjs"
+    if [ -f "$rs_policy" ]; then
+        echo "Patching Waterfox settings policy to sync nothing..."
+        perl -0777 -pi -e 's|new Set\(\["security-state", "blocklists"\]\)|new Set([])|; s|(const NETWORK_COLLECTIONS = new Set\()\[.*?\]\)|${1}[])|s' "$rs_policy"
+        if ! perl -0777 -ne 'exit(!(/NETWORK_BUCKETS = new Set\(\[\]\)/ && /NETWORK_COLLECTIONS = new Set\(\[\]\)/))' "$rs_policy"; then
+            echo "ERROR: could not patch the Waterfox settings policy; Waterfox layout changed"
+            exit 1
+        fi
+    fi
+    # English: Some features call downloadAsBytes directly, past the policy check.
+    # Español: Algunas funciones llaman a downloadAsBytes directamente, saltándose la comprobación de la política.
+    local rs_att="$temp_dir/modules/services-settings/Attachments.sys.mjs"
+    if [ -f "$rs_att" ]; then
+        echo "Patching Remote Settings attachments to stay offline..."
+        perl -0777 -pi -e 's|(async downloadAsBytes\(record, options = \{\}\) \{)|${1}\n    if (!lazy.WaterfoxSettingsPolicy.canDownloadAttachments(this.bucketName, this.collectionName)) {\n      throw new Error("Seafari: attachment downloads are off for this collection");\n    }|' "$rs_att"
+        if ! grep -q 'Seafari: attachment downloads are off' "$rs_att"; then
+            echo "ERROR: could not patch Remote Settings attachments; Waterfox layout changed"
+            exit 1
+        fi
+    fi
+    local rs_utils="$temp_dir/modules/services-settings/Utils.sys.mjs"
+    if [ -f "$rs_utils" ]; then
+        echo "Patching Remote Settings to skip remote activity..."
+        perl -0777 -pi -e 's|(get shouldSkipRemoteActivity\(\) \{)|${1}\n    return true;|' "$rs_utils"
+        if ! perl -0777 -ne 'exit(!/get shouldSkipRemoteActivity\(\) \{\s*return true;/)' "$rs_utils"; then
+            echo "ERROR: could not patch Remote Settings Utils; Waterfox layout changed"
+            exit 1
+        fi
     fi
 
     # English: Replicate Seafari brand.ftl across common locales in omni.ja

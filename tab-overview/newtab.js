@@ -256,13 +256,13 @@ function renderFavorites() {
     const favEl = document.createElement("div");
     favEl.className = "fav-item-wrapper";
     
-    // We use Google Favicons API
-    const faviconUrl = `https://www.google.com/s2/favicons?sz=64&domain=${domain}`;
+    // DuckDuckGo favicon service
+    const faviconUrl = `https://icons.duckduckgo.com/ip3/${domain}.ico`;
 
     favEl.innerHTML = `
       <a class="fav-item" href="${fav.url}">
         <div class="fav-tile">
-          <img class="fav-icon" src="${faviconUrl}">
+          <img class="fav-icon" src="${faviconUrl}" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">
           <span class="fav-initial" style="display:none;">${initial}</span>
         </div>
         <span class="fav-label">${fav.name}</span>
@@ -319,12 +319,12 @@ function renderHistory() {
     const histEl = document.createElement("div");
     histEl.className = "fav-item-wrapper";
     
-    const faviconUrl = `https://www.google.com/s2/favicons?sz=64&domain=${domain}`;
+    const faviconUrl = `https://icons.duckduckgo.com/ip3/${domain}.ico`;
 
     histEl.innerHTML = `
       <a class="fav-item" href="${hist.url}">
         <div class="fav-tile">
-          <img class="fav-icon" src="${faviconUrl}">
+          <img class="fav-icon" src="${faviconUrl}" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">
           <span class="fav-initial" style="display:none;">${initial}</span>
         </div>
         <span class="fav-label">${hist.title}</span>
@@ -339,7 +339,7 @@ function renderReadingList() {
 
   state.readingList.forEach((item, index) => {
     const domain = item.domain || getDomain(item.url);
-    const faviconUrl = `https://www.google.com/s2/favicons?sz=32&domain=${domain}`;
+    const faviconUrl = `https://icons.duckduckgo.com/ip3/${domain}.ico`;
 
     const card = document.createElement("div");
     card.className = "read-card-wrapper";
@@ -511,7 +511,7 @@ function parseNewsFeed(xml, sourceName, loc) {
       source: source,
       date: date,
       cover: newsCover(node),
-      icon: host ? "https://www.google.com/s2/favicons?sz=32&domain=" + encodeURIComponent(host) : ""
+      icon: host ? "https://icons.duckduckgo.com/ip3/" + encodeURIComponent(host) + ".ico" : ""
     };
   }).filter(function (item) { return item.title && item.url; });
 }
